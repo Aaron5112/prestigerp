@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PrestigeRP Forum - phase 1. Run: python3 app.py  ->  http://localhost:8000
 The FIRST account registered automatically becomes Owner."""
-import sqlite3, os, re, html, hashlib, secrets, time
+import sqlite3, os, re, html, hashlib, secrets, time, datetime
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 from http.cookies import SimpleCookie
@@ -40,8 +40,8 @@ def _server():
      ('Role Play biographies','Character biographies',1,[('Civilian Biographies','Biographies of civilian characters'),('State Organization Biographies','Biographies of state faction members'),('Ghetto Biographies','Biographies of gang members')]),
      ('Global events','Server-wide events',1,[('Event Announcements','Upcoming and ongoing events'),('Event Results','Results and winners'),('IC Events','In-character events')]),
      ('Archives','Closed and resolved topics',6,[])]
-SECTIONS = [('Main Forum',[('Announcements','Official news from the PrestigeRP team',6,[]),('Server Rules','Rules every player must follow',6,[]),
-     ('Discussions','General community talk',1,[]),('Suggestions','Ideas to improve PrestigeRP',1,[])]),
+SECTIONS = [('Main Forum',[('Server Rules','Rules every player must follow',6,[]),
+     ('Suggestions','Ideas to improve PrestigeRP',1,[])]),
    ('Server #1 | EN',_server())]
 
 def conn():
@@ -51,12 +51,15 @@ def init():
     c = conn()
     c.executescript('''
     CREATE TABLE IF NOT EXISTS roles(key TEXT PRIMARY KEY,name TEXT,rank INT,color TEXT,perms TEXT);
-    CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT UNIQUE COLLATE NOCASE,pw TEXT,salt TEXT,email TEXT UNIQUE COLLATE NOCASE,bio TEXT DEFAULT '',avatar TEXT,
+    CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT UNIQUE COLLATE NOCASE,pw TEXT,salt TEXT,nickname TEXT,dob TEXT,email TEXT UNIQUE COLLATE NOCASE,bio TEXT DEFAULT '',avatar TEXT,
       character TEXT,player_id INT,role TEXT DEFAULT 'member',banned INT DEFAULT 0,created INT,last_seen INT);
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id INT,created INT);
     CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY,parent_id INT,name TEXT,descr TEXT,icon TEXT,pos INT,post_rank INT DEFAULT 1);
     CREATE TABLE IF NOT EXISTS threads(id INTEGER PRIMARY KEY,cat_id INT,user_id INT,title TEXT,prefix TEXT,created INT,last_post INT,pinned INT DEFAULT 0,locked INT DEFAULT 0);
     CREATE TABLE IF NOT EXISTS posts(id INTEGER PRIMARY KEY,thread_id INT,user_id INT,body TEXT,created INT);''')
+    for col in ('nickname TEXT', 'dob TEXT'):
+        try: c.execute('ALTER TABLE users ADD COLUMN ' + col)
+        except sqlite3.OperationalError: pass
     if not c.execute('SELECT 1 FROM roles').fetchone():
         c.executemany('INSERT INTO roles VALUES(?,?,?,?,?)', ROLES)
         n = [0]
@@ -71,6 +74,11 @@ def init():
     c.commit(); c.close()
 
 def hash_pw(pw, salt): return hashlib.scrypt(pw.encode(), salt=bytes.fromhex(salt), n=2**14, r=8, p=1).hex()
+def valid_dob(v):
+    try: d = datetime.date.fromisoformat(v)
+    except Exception: return False
+    t = datetime.date.today(); age = t.year - d.year - ((t.month, t.day) < (d.month, d.day))
+    return 13 <= age <= 100
 def can(u, perm):
     p = u['perms'] if u else 'view'
     return p == '*' or perm in p.split(',')
@@ -81,7 +89,7 @@ def badge(name, color): return f'<span class="badge" style="color:{color};border
 LOGO = '<svg viewBox="0 0 40 40" width="34" height="34"><path d="M20 2 36 10v14c0 8-7 13-16 15C11 37 4 32 4 24V10z" fill="#0b1220" stroke="#3b82f6" stroke-width="2"/><path d="M14 28V12h8a5 5 0 0 1 0 10h-8" fill="none" stroke="#60a5fa" stroke-width="3" stroke-linecap="round"/></svg>'
 
 def layout(u, title, body, q=''):
-    nav = [('/','Home'),('/forum','Forum'),('/members','Members'),('/staff','Staff Team')]
+    nav = [('/','Home'),('/forum','Forum'),('/members','Members')]
     if u and can(u, 'admin_panel'): nav.append(('/admin/forums', '⚙️ Manage forums'))
     links = ''.join(f'<a href="{h}">{t}</a>' for h, t in nav)
     if u:
@@ -194,28 +202,31 @@ def new_thread_form(c, msg='', f={}):
 def thread(db, u, tid, msg=''):
     t = db.execute('SELECT t.*,c.name cname,c.id cid FROM threads t JOIN categories c ON c.id=t.cat_id WHERE t.id=?', (tid,)).fetchone()
     if not t: return None
-    posts = db.execute('''SELECT p.*,u.username,u.character,u.player_id,u.role,u.last_seen,u.created ucr,(SELECT COUNT(*) FROM posts x WHERE x.user_id=u.id) msgs,r.name rname,r.color rcolor FROM posts p JOIN users u ON u.id=p.user_id
+    posts = db.execute('''SELECT p.*,u.username,u.nickname,u.role,u.last_seen,u.created ucr,(SELECT COUNT(*) FROM posts x WHERE x.user_id=u.id) msgs,r.name rname,r.color rcolor FROM posts p JOIN users u ON u.id=p.user_id
       JOIN roles r ON r.key=u.role WHERE thread_id=? ORDER BY p.id''', (tid,)).fetchall()
-    ph = ''.join(f'''<div class="post"><div class="side">{card({"username":p["username"],"id":p["user_id"],"last_seen":p["last_seen"],"role":p["role"],"rname":p["rname"],"color":p["rcolor"],"created":p["ucr"]},p["msgs"])}<small>{e(p["character"])}<br>ID: {p["player_id"]}</small></div>
+    ph = ''.join(f'''<div class="post"><div class="side">{card({"username":p["username"],"nickname":p["nickname"],"id":p["user_id"],"last_seen":p["last_seen"],"role":p["role"],"rname":p["rname"],"color":p["rcolor"],"created":p["ucr"]},p["msgs"])}<small>{e(p["nickname"] or "")}</small></div>
 <div class="content"><div class="muted">{fmt(p["created"])}</div><div class="text">{e(p["body"]).replace(chr(10),"<br>")}</div></div></div>''' for p in posts)
     reply = ('<div class="muted panel">This thread is locked.</div>' if t['locked'] else
       f'<form method="post" action="/thread/{tid}/reply" class="panel form"><label>Reply</label><textarea name="body" rows="5" required></textarea><button class="btn">Post reply</button></form>'
       if u and can(u,'reply') else '<div class="panel muted"><a href="/login">Log in</a> to reply.</div>')
     return f'<div class="crumb"><a href="/forum">Forum</a> › <a href="/category/{t["cid"]}">{e(t["cname"])}</a></div><h1>{pfx(t["prefix"])} {e(t["title"])}</h1>{flash(msg)}{ph}{reply}'
 
+EYE = '<button type="button" class="eye" title="Show / hide password" onclick="var i=this.previousElementSibling;i.type=i.type==\'password\'?\'text\':\'password\'">👁</button>'
 def auth_page(kind, msg='', f={}):
     reg = kind == 'register'
-    extra = f'''<label>Email</label><input name="email" type="email" required value="{e(f.get("email",""))}"><label>Character name</label><input name="character" placeholder="John_Smith" required value="{e(f.get("character",""))}">
-<label>Player ID</label><input name="player_id" type="number" min="1" required value="{e(f.get("player_id",""))}">
-<label>Confirm password</label><input name="pw2" type="password" required>''' if reg else ''
+    today = datetime.date.today().isoformat()
+    extra = f"""<label>Nickname</label><input name="nickname" required minlength="2" maxlength="24" placeholder="How others will see you" value="{e(f.get("nickname",""))}">""" if reg else ''
+    mail = f"""<label>Email</label><input name="email" type="email" required value="{e(f.get("email",""))}">
+<label>Date of birth</label><input name="dob" type="date" required max="{today}" value="{e(f.get("dob",""))}">""" if reg else ''
+    pw2 = f'<label>Confirm password</label><div class="pw"><input name="pw2" type="password" required>{EYE}</div>' if reg else ''
     alt = '<p class="muted">Already registered? <a href="/login">Log in</a></p>' if reg else '<p class="muted">No account? <a href="/register">Register</a></p>'
-    return f'''<div class="authbox panel"><h1>{"Create account" if reg else "Log in"}</h1>{flash(msg)}<form method="post" class="form">
-<label>{"Username" if reg else "Username or email"}</label><input name="username" required maxlength="60" value="{e(f.get("username",""))}">
-<label>Password</label><input name="pw" type="password" required minlength="{8 if reg else 1}">{extra}<button class="btn">{"Register" if reg else "Log in"}</button></form>{alt}</div>'''
+    return f"""<div class="authbox panel"><h1>{"Create account" if reg else "Log in"}</h1>{flash(msg)}<form method="post" class="form">{extra}
+<label>{"Username" if reg else "Username or email"}</label><input name="username" required maxlength="60" value="{e(f.get("username",""))}">{mail}
+<label>Password</label><div class="pw"><input name="pw" type="password" required minlength="{8 if reg else 1}">{EYE}</div>{pw2}<button class="btn">{"Register" if reg else "Log in"}</button></form>{alt}</div>"""
 
 def members(db):
     rows = ''.join(f'''<div class="row"><div class="ico">{avatar(m["username"],m["id"])}</div><div class="grow"><a class="cat" href="/profile/{m["id"]}">{e(m["username"])}</a>
-<div class="muted">{e(m["character"])} • ID {m["player_id"]}</div></div><div>{badge(m["rname"],m["color"])}</div><div class="num muted">Joined {fmt(m["created"])}</div></div>'''
+<div class="muted">{e(m["nickname"] or "")}</div></div><div>{badge(m["rname"],m["color"])}</div><div class="num muted">Joined {fmt(m["created"])}</div></div>'''
       for m in db.execute('SELECT u.*,r.name rname,r.color FROM users u JOIN roles r ON r.key=u.role ORDER BY r.rank DESC,u.id'))
     return f'<h1>👥 Members</h1><section class="group">{rows}</section>'
 
@@ -224,7 +235,7 @@ def staff(db):
     for r in db.execute('SELECT * FROM roles WHERE rank>=6 ORDER BY rank DESC'):
         us = db.execute('SELECT * FROM users WHERE role=? AND banned=0', (r['key'],)).fetchall()
         if us: out += f'<section class="group"><h2 style="color:{r["color"]}">{e(r["name"])}</h2>' + ''.join(
-            f'<div class="row"><div class="ico">{avatar(x["username"],x["id"])}</div><div class="grow"><a class="cat" href="/profile/{x["id"]}">{e(x["username"])}</a><div class="muted">{e(x["character"])}</div></div></div>' for x in us) + '</section>'
+            f'<div class="row"><div class="ico">{avatar(x["username"],x["id"])}</div><div class="grow"><a class="cat" href="/profile/{x["id"]}">{e(x["username"])}</a><div class="muted">{e(x["nickname"] or "")}</div></div></div>' for x in us) + '</section>'
     return '<h1>🛡️ Staff Team</h1>' + (out or '<p class="muted">No staff yet.</p>')
 
 def profile_old(db, uid):
@@ -233,7 +244,7 @@ def profile_old(db, uid):
     on = m['last_seen'] and m['last_seen'] > time.time()-300
     n = db.execute('SELECT COUNT(*) FROM posts WHERE user_id=?', (uid,)).fetchone()[0]
     return f'''<div class="panel profile">{avatar(m["username"],m["id"],96)}<div><h1>{e(m["username"])} {badge(m["rname"],m["color"])}</h1>
-<p>🎭 Character: <b>{e(m["character"])}</b> &nbsp; 🆔 Player ID: <b>{m["player_id"]}</b></p>
+<p>🎭 Nickname: <b>{e(m["nickname"] or m["username"])}</b></p>
 <p>{"🟢 Online" if on else "⚫ Offline"} • Joined {fmt(m["created"])} • {n} posts{" • <b style='color:#ef4444'>BANNED</b>" if m["banned"] else ""}</p></div></div>'''
 
 def search(db, q):
@@ -248,8 +259,9 @@ def search(db, q):
 ICONS = {'guest':'👤','member':'👥','verified':'✔️','org_member':'🏢','org_leader':'⭐','org_deputy':'🌟','moderator':'🛡️',
          'administrator':'⚔️','senior_admin':'⚔️','chief_admin':'👑','forum_admin':'🔧','owner':'💎'}
 def card(m, msgs):
+    nick = (m['nickname'] if 'nickname' in m.keys() else '') or m['username']
     dot = '<i class="online"></i>' if m['last_seen'] and m['last_seen'] > time.time()-300 else ''
-    return f"""<div class="pcard"><div class="avwrap">{avatar(m["username"],m["id"],104)}{dot}</div><a class="pname" href="/profile/{m["id"]}">{e(m["username"])}</a>
+    return f"""<div class="pcard"><div class="avwrap">{avatar(m["username"],m["id"],104)}{dot}</div><a class="pname" href="/profile/{m["id"]}">{e(nick)}</a>
 <div class="rtitle">{e(m["rname"])}</div><div class="ricon" style="background:{m["color"]}">{ICONS.get(m["role"],"⭐")}</div><div class="rbar">{e(m["rname"])}</div>
 <dl><dt>Joined:</dt><dd>{time.strftime("%b %d, %Y", time.localtime(m["created"]))}</dd><dt>Messages:</dt><dd>{msgs}</dd></dl></div>"""
 
@@ -273,7 +285,7 @@ def settings_page(u, msg='', ok=False):
     return f"""<h1>⚙️ Profile settings</h1>{flash(msg, 'ok' if ok else 'err')}<form method="post" class="panel form" style="max-width:560px">
 <label>Profile picture (any image — it is cropped to a square automatically)</label><input type="file" id="pic" accept="image/*">
 <img id="prev" style="display:none;width:96px;height:96px;border-radius:50%;object-fit:cover"><input type="hidden" name="avatar" id="avatar">
-<label>Bio (max 500 characters)</label><textarea name="bio" rows="6" maxlength="500">{e(u["bio"])}</textarea><button class="btn">Save changes</button></form>{SETTINGS_JS}"""
+<label>Nickname</label><input name="nickname" maxlength="24" value="{e(u["nickname"] or "")}"><label>Bio (max 500 characters)</label><textarea name="bio" rows="6" maxlength="500">{e(u["bio"])}</textarea><button class="btn">Save changes</button></form>{SETTINGS_JS}"""
 
 def flat(db, pid=None, d=0):
     for c in db.execute('SELECT * FROM categories WHERE parent_id IS ? ORDER BY pos', (pid,)).fetchall():
@@ -346,15 +358,15 @@ class H(BaseHTTPRequestHandler):
                 if not re.fullmatch(r'[A-Za-z0-9_]{3,24}', name): err = 'Username: 3-24 letters, numbers or underscores.'
                 elif len(form.get('pw', '')) < 8: err = 'Password must be at least 8 characters.'
                 elif form.get('pw') != form.get('pw2'): err = 'Passwords do not match.'
-                elif not re.fullmatch(r'[A-Za-z]+_[A-Za-z]+', form.get('character', '').strip()): err = 'Character name must look like Firstname_Lastname.'
-                elif not form.get('player_id', '').isdigit(): err = 'Player ID must be a number.'
+                elif not 2 <= len(form.get('nickname', '').strip()) <= 24: err = 'Nickname must be 2-24 characters.'
+                elif not valid_dob(form.get('dob', '')): err = 'Enter a valid date of birth (you must be at least 13).'
                 elif not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', form.get('email', '').strip()): err = 'Enter a valid email address.'
                 elif db.execute('SELECT 1 FROM users WHERE username=?', (name,)).fetchone(): err = 'That username is taken.'
                 elif db.execute('SELECT 1 FROM users WHERE email=?', (form['email'].strip(),)).fetchone(): err = 'That email is already registered.'
                 if err: return page('Register', auth_page('register', err, form))
                 salt = secrets.token_hex(16); first = not db.execute('SELECT 1 FROM users').fetchone(); now = int(time.time())
-                uid = db.execute('INSERT INTO users(username,pw,salt,email,character,player_id,role,created,last_seen) VALUES(?,?,?,?,?,?,?,?,?)',
-                  (name, hash_pw(form['pw'], salt), salt, form['email'].strip(), form['character'].strip(), int(form['player_id']), 'owner' if first else 'member', now, now)).lastrowid
+                uid = db.execute('INSERT INTO users(username,pw,salt,email,nickname,dob,role,created,last_seen) VALUES(?,?,?,?,?,?,?,?,?)',
+                  (name, hash_pw(form['pw'], salt), salt, form['email'].strip(), form['nickname'].strip(), form['dob'], 'owner' if first else 'member', now, now)).lastrowid
             else:
                 row = db.execute('SELECT * FROM users WHERE username=? OR email=?', (name, name)).fetchone()
                 if not row or not secrets.compare_digest(row['pw'], hash_pw(form.get('pw', ''), row['salt'])):
@@ -417,7 +429,7 @@ class H(BaseHTTPRequestHandler):
                 except Exception: ok = False
                 if not ok: return page('Settings', settings_page(u, 'Invalid image.'))
                 db.execute('UPDATE users SET avatar=? WHERE id=?', (av, u['id']))
-            db.execute('UPDATE users SET bio=? WHERE id=?', (form.get('bio', '').strip()[:500], u['id'])); db.commit()
+            db.execute('UPDATE users SET bio=?,nickname=? WHERE id=?', (form.get('bio', '').strip()[:500], form.get('nickname', '').strip()[:24] or u['nickname'], u['id'])); db.commit()
             return redir(f'/profile/{u["id"]}')
         m = re.fullmatch(r'/avatar/(\d+)', path)
         if m:
