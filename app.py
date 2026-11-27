@@ -26,26 +26,21 @@ ROLES = [
  ('forum_admin','Forum Administrator',10,'#ef4444','view,reply,thread,submit,moderate,review,ban,logs,manage_users,manage_staff,admin_panel'),
  ('owner','Owner',11,'#dc2626','*'),
 ]
-# (group, icon, [(name, description, icon, min rank to create threads)])
-SECTIONS = [
- ('Main Forum','📢',[('Announcements','Official news from the PrestigeRP team','📣',6),
-   ('Server Rules','Rules every player must follow','📜',6),
-   ('Discussions','General community talk','💬',1),
-   ('Suggestions','Ideas to improve PrestigeRP','💡',1)]),
- *[(f'Server {n}','🖥️',[('Player Complaints','Report rule-breaking players','⚠️',1),
-   ('Administrator Complaints','Report administrator misconduct','🛡️',1),
-   ('Administrator Applications','Apply to join the admin team','📝',1),
-   ('Leader Applications','Apply to lead an organization or gang','👑',1)]) for n in (1,2)],
- ('State Organizations','🏛️',[(n,d,i,1) for n,d,i in [('LSPD','Los Santos Police Department','🚓'),
-   ('SAHP','San Andreas Highway Patrol','🏍️'),('FIB','Federal Investigation Bureau','🕵️'),
-   ('NG','National Guard','🪖'),('EMS','Emergency Medical Services','🚑'),
-   ('Government','Government of San Andreas','🏢'),('DOC','Department of Corrections','⛓️')]]),
- ('Gangs','🔫',[(n,f'{n} gang section','🏴',1) for n in ('Ballas','Families','Vagos','Marabunta','Bloods')]),
- ('Other','🌐',[('Private Organizations','Player-run businesses and groups','🏪',1),
-   ('LifeInvader','Ads, social posts and news','📱',1),
-   ('Archives','Closed and resolved topics','🗄️',6)]),
-]
-PREFIXES = ['Discussion','Question','Guide','Pending','Under Review','Accepted','Rejected','Closed']
+PREFIXES = ['Important','Pending review','Under review','Accepted','Rejected','Closed','Interesting','Discussion','Question','Guide']
+STATE = [('LSPD','Los Santos Police Department'),('SAHP','San Andreas Highway Patrol'),('FIB','Federal Investigation Bureau'),('NG','National Guard'),
+         ('EMS','Emergency Medical Services'),('Government','Government of San Andreas'),('DOC','Department of Corrections')]
+def _server():
+    return [('Server Rules','Rules every player must follow',6,[]),
+     ('Complaints','Player and administrator complaints',1,[('Player Complaints','Report rule-breaking players'),('Administrator Complaints','Report administrator misconduct')]),
+     ('Applications','Administrator and leader applications',1,[('Administrator Applications','Apply to join the admin team'),('Leader Applications','Apply to lead an organization or gang')]),
+     ('State organizations','Official state factions',1,STATE),
+     ('Gangs','Street gangs',1,[(n,f'{n} gang section') for n in ('Ballas','Families','Vagos','Marabunta','Bloods')]),
+     ('Private organizations','Player-run businesses and groups',1,[]),
+     ("Radio station 'LifeInvader'",'Ads, social posts and news',1,[]),
+     ('Archives','Closed and resolved topics',6,[])]
+SECTIONS = [('Main Forum',[('Announcements','Official news from the PrestigeRP team',6,[]),('Server Rules','Rules every player must follow',6,[]),
+     ('Discussions','General community talk',1,[]),('Suggestions','Ideas to improve PrestigeRP',1,[])]),
+   ('Server #1',_server()),('Server #2',_server())]
 
 def conn():
     c = sqlite3.connect(DB); c.row_factory = sqlite3.Row; c.execute('PRAGMA foreign_keys=ON'); return c
@@ -62,11 +57,15 @@ def init():
     CREATE TABLE IF NOT EXISTS posts(id INTEGER PRIMARY KEY,thread_id INT,user_id INT,body TEXT,created INT);''')
     if not c.execute('SELECT 1 FROM roles').fetchone():
         c.executemany('INSERT INTO roles VALUES(?,?,?,?,?)', ROLES)
-        pos = 0
-        for g, gi, subs in SECTIONS:
-            gid = c.execute('INSERT INTO categories(parent_id,name,descr,icon,pos) VALUES(NULL,?,?,?,?)', (g,'',gi,pos)).lastrowid; pos += 1
-            for n, d, i, r in subs:
-                c.execute('INSERT INTO categories(parent_id,name,descr,icon,pos,post_rank) VALUES(?,?,?,?,?,?)', (gid,n,d,i,pos,r)); pos += 1
+        n = [0]
+        def add(parent, name, descr='', rank=1):
+            n[0] += 1
+            return c.execute('INSERT INTO categories(parent_id,name,descr,icon,pos,post_rank) VALUES(?,?,?,?,?,?)', (parent, name, descr, '', n[0], rank)).lastrowid
+        for sec, forums in SECTIONS:
+            sid = add(None, sec)
+            for name, descr, rank, subs in forums:
+                fid = add(sid, name, descr, rank)
+                for sn, sd in subs: add(fid, sn, sd)
     c.commit(); c.close()
 
 def hash_pw(pw, salt): return hashlib.scrypt(pw.encode(), salt=bytes.fromhex(salt), n=2**14, r=8, p=1).hex()
@@ -108,7 +107,50 @@ def home(db, u):
     on = ', '.join(f'<a style="color:{o["color"]}" href="/profile/{o["id"]}">{e(o["username"])}</a>' for o in online) or 'No members online right now'
     return hero + stats + forum_index(db) + f'<div class="panel"><h3>🟢 Online now ({len(online)})</h3><p>{on}</p></div>'
 
+CHAT = '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 4h16v12H9l-5 4z"/><path d="M8 8h8M8 12h5"/></svg>'
+fmtn = lambda n: f'{n/1000:.1f}K' if n >= 1000 else str(n)
+pfx = lambda p: f'<span class="pf pf-{e(p).lower().replace(" ","-")}">{e(p)}</span>' if p else ''
+def ago(t):
+    d = int(time.time()) - t
+    if d < 60: return 'just now'
+    if d < 3600: return f'{d//60} minutes ago'
+    if d < 86400: return f'{d//3600} hours ago'
+    return time.strftime('%b %d, %Y', time.localtime(t))
+def subtree(db, cid):
+    ids = [cid]; i = 0
+    while i < len(ids):
+        ids += [r[0] for r in db.execute('SELECT id FROM categories WHERE parent_id=?', (ids[i],))]; i += 1
+    return ids
+def forum_row(db, c):
+    ids = subtree(db, c['id']); ph = ','.join('?' * len(ids))
+    tc = db.execute(f'SELECT COUNT(*) FROM threads WHERE cat_id IN ({ph})', ids).fetchone()[0]
+    pc = db.execute(f'SELECT COUNT(*) FROM posts p JOIN threads t ON t.id=p.thread_id WHERE t.cat_id IN ({ph})', ids).fetchone()[0]
+    lt = db.execute(f'SELECT t.id,t.title,t.prefix,t.last_post,u.id uid,u.username,r.color FROM threads t JOIN users u ON u.id=t.user_id JOIN roles r ON r.key=u.role WHERE t.cat_id IN ({ph}) ORDER BY t.last_post DESC LIMIT 1', ids).fetchone()
+    kids = db.execute('SELECT * FROM categories WHERE parent_id=? ORDER BY pos', (c['id'],)).fetchall()
+    subs = '<details class="subs"><summary>Sub-forums</summary>' + ''.join(f'<a href="/category/{k["id"]}">{e(k["name"])}</a>' for k in kids) + '</details>' if kids else ''
+    new = '<span class="new">NEW</span>' if lt and time.time() - lt['last_post'] < 86400 else ''
+    last = '<span class="muted">No threads yet</span>'
+    if lt:
+        last = f'{avatar(lt["username"],lt["uid"],34)}<div>{pfx(lt["prefix"])} <a href="/thread/{lt["id"]}">{e(lt["title"][:28])}</a><div class="muted">{ago(lt["last_post"])} · <b style="color:{lt["color"]}">{e(lt["username"])}</b></div></div>'
+    return f"""<div class="frow"><div class="ficon{' on' if tc else ''}">{CHAT}</div><div class="fmain"><a class="fname{' bold' if tc else ''}" href="/category/{c["id"]}">{e(c["name"])}</a> {new}{subs}
+{f'<div class="muted">{e(c["descr"])}</div>' if c['descr'] and not kids else ''}</div><div class="fstat"><b>{fmtn(tc)}</b>Threads</div><div class="fstat"><b>{fmtn(pc)}</b>Messages</div><div class="flast">{last}</div></div>"""
 def forum_index(db):
+    groups = db.execute('SELECT * FROM categories WHERE parent_id IS NULL ORDER BY pos').fetchall(); out = ''
+    for g in [g for g in groups if not g['name'].startswith('Server #')]:
+        out += f'<section class="group"><h2>📢 {e(g["name"])}</h2>' + ''.join(forum_row(db, k) for k in db.execute('SELECT * FROM categories WHERE parent_id=? ORDER BY pos', (g['id'],))) + '</section>'
+    return out + '<section class="group"><h2>🎮 Game Section</h2>' + ''.join(forum_row(db, g) for g in groups if g['name'].startswith('Server #')) + '</section>'
+def category(db, u, cid, msg=''):
+    c = db.execute('SELECT * FROM categories WHERE id=?', (cid,)).fetchone()
+    if not c: return None
+    kids = db.execute('SELECT * FROM categories WHERE parent_id=? ORDER BY pos', (cid,)).fetchall()
+    if not kids: return category_old(db, u, cid, msg)
+    trail, p = [], c['parent_id']
+    while p:
+        a = db.execute('SELECT * FROM categories WHERE id=?', (p,)).fetchone(); trail.insert(0, f'<a href="/category/{a["id"]}">{e(a["name"])}</a>'); p = a['parent_id']
+    crumb = '<div class="crumb"><a href="/">Home</a> › <a href="/forum">Forums</a> › ' + ''.join(t + ' › ' for t in trail) + e(c['name']) + '</div>'
+    return f'{crumb}<div class="ptitle"><h1>{e(c["name"])}</h1></div><section class="group">' + ''.join(forum_row(db, k) for k in kids) + '</section>'
+
+def forum_index_old(db):
     out = ''
     for g in db.execute('SELECT * FROM categories WHERE parent_id IS NULL ORDER BY pos'):
         rows = ''
@@ -125,13 +167,13 @@ def forum_index(db):
         out += f'<section class="group"><h2>{g["icon"]} {e(g["name"])}</h2>{rows}</section>'
     return out
 
-def category(db, u, cid, msg=''):
-    c = db.execute('SELECT * FROM categories WHERE id=? AND parent_id IS NOT NULL', (cid,)).fetchone()
+def category_old(db, u, cid, msg=''):
+    c = db.execute('SELECT * FROM categories WHERE id=? AND parent_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM categories k WHERE k.parent_id=categories.id)', (cid,)).fetchone()
     if not c: return None
     ts = db.execute('''SELECT t.*,u.username,u.id uid,(SELECT COUNT(*)-1 FROM posts p WHERE p.thread_id=t.id) rc FROM threads t JOIN users u ON u.id=t.user_id
       WHERE cat_id=? ORDER BY pinned DESC,last_post DESC LIMIT 100''', (cid,)).fetchall()
     rows = ''.join(f'''<div class="row"><div class="ico">{avatar(t["username"],t["uid"])}</div><div class="grow">
-<span class="prefix">{e(t["prefix"])}</span> <a class="cat" href="/thread/{t["id"]}">{e(t["title"])}</a>
+{pfx(t["prefix"])} <a class="cat" href="/thread/{t["id"]}">{e(t["title"])}</a>
 <div class="muted">by {e(t["username"])} • {fmt(t["created"])}</div></div><div class="num"><b>{t["rc"]}</b> replies</div></div>''' for t in ts) or '<div class="row muted">No threads here yet.</div>'
     rank = u['rank'] if u else 0
     btn = f'<a class="btn" href="/category/{cid}/new">+ New thread</a>' if can(u,'thread') and rank >= c['post_rank'] else \
@@ -155,7 +197,7 @@ def thread(db, u, tid, msg=''):
     reply = ('<div class="muted panel">This thread is locked.</div>' if t['locked'] else
       f'<form method="post" action="/thread/{tid}/reply" class="panel form"><label>Reply</label><textarea name="body" rows="5" required></textarea><button class="btn">Post reply</button></form>'
       if u and can(u,'reply') else '<div class="panel muted"><a href="/login">Log in</a> to reply.</div>')
-    return f'<div class="crumb"><a href="/forum">Forum</a> › <a href="/category/{t["cid"]}">{e(t["cname"])}</a></div><h1><span class="prefix">{e(t["prefix"])}</span> {e(t["title"])}</h1>{flash(msg)}{ph}{reply}'
+    return f'<div class="crumb"><a href="/forum">Forum</a> › <a href="/category/{t["cid"]}">{e(t["cname"])}</a></div><h1>{pfx(t["prefix"])} {e(t["title"])}</h1>{flash(msg)}{ph}{reply}'
 
 def auth_page(kind, msg='', f={}):
     reg = kind == 'register'
@@ -194,7 +236,7 @@ def search(db, q):
     res = ''
     if q:
         like = f'%{q}%'
-        res = ''.join(f'<div class="row"><div class="grow"><span class="prefix">{e(t["prefix"])}</span> <a class="cat" href="/thread/{t["id"]}">{e(t["title"])}</a><div class="muted">in {e(t["cname"])}</div></div></div>'
+        res = ''.join(f'<div class="row"><div class="grow">{pfx(t["prefix"])} <a class="cat" href="/thread/{t["id"]}">{e(t["title"])}</a><div class="muted">in {e(t["cname"])}</div></div></div>'
           for t in db.execute('''SELECT DISTINCT t.*,c.name cname FROM threads t JOIN categories c ON c.id=t.cat_id LEFT JOIN posts p ON p.thread_id=t.id
             WHERE t.title LIKE ? OR p.body LIKE ? ORDER BY t.last_post DESC LIMIT 50''', (like, like))) or '<div class="row muted">No results.</div>'
     return f'<h1>🔍 Search</h1><section class="group">{res or "<div class=row>Type a keyword in the search box.</div>"}</section>'
@@ -305,7 +347,7 @@ class H(BaseHTTPRequestHandler):
         if m: r = category(db, u, int(m[1])); return page('Category', r) if r else notfound
         m = re.fullmatch(r'/category/(\d+)/new', path)
         if m:
-            c = db.execute('SELECT * FROM categories WHERE id=? AND parent_id IS NOT NULL', (m[1],)).fetchone()
+            c = db.execute('SELECT * FROM categories WHERE id=? AND parent_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM categories k WHERE k.parent_id=categories.id)', (m[1],)).fetchone()
             if not c: return notfound
             if not u: return redir('/login')
             if not can(u, 'thread') or u['rank'] < c['post_rank']: return page('Forbidden', category(db, u, c['id'], 'You do not have permission to post here.'))

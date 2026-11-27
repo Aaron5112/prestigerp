@@ -45,3 +45,17 @@ footer{border-top:1px solid var(--line);padding:20px 0;color:var(--muted);font-s
 .pcard dl{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;width:100%;margin:6px 0 0;font-size:13px;text-align:left}.pcard dt{color:var(--muted)}.pcard dd{margin:0;text-align:right}
 .profile{align-items:flex-start}.side{width:240px}.profile .panel{margin:0}
 @media(max-width:760px){.profile{flex-direction:column;align-items:stretch}.pcard{width:100%}.side{width:auto}}
+.group h2{border-bottom:1px solid var(--line);font-size:15px}
+.ptitle{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:6px 22px;margin-bottom:16px}.ptitle h1{margin:10px 0;font-weight:500}
+.frow{display:flex;align-items:center;gap:16px;padding:14px 20px;border-top:1px solid var(--line)}.group h2+.frow{border-top:0}.frow:hover{background:#151821}
+.ficon{color:#5b6070;flex:none}.ficon.on{color:#8b5cf6}.fmain{flex:1;min-width:0}
+.fname{font-size:17px;color:#cbd5e1}.fname.bold{font-weight:700;color:#fff}
+.new{background:#ec4899;color:#fff;font-size:11px;font-weight:700;border-radius:4px;padding:1px 7px;vertical-align:middle}
+.fstat{width:84px;text-align:center;font-size:12px;color:var(--muted);border-left:1px solid var(--line);line-height:1.3}.fstat b{display:block;color:#fff;font-size:15px;font-weight:500}
+.flast{width:270px;display:flex;gap:10px;align-items:center;font-size:13px}.flast .muted{font-size:12px}
+.subs{margin-top:2px}.subs summary{cursor:pointer;color:var(--muted);font-size:13px;list-style:none}.subs summary::after{content:" ▾"}
+.subs[open] a{display:inline-block;margin:6px 14px 0 0;font-size:13px}
+.pf{padding:1px 7px;border-radius:4px;font-size:11px;font-weight:700;color:#fff;background:#3b82f6;white-space:nowrap}
+.pf-important{background:#dc2626}.pf-rejected{background:#6b7280}.pf-pending-review{background:#facc15;color:#1a1a1a}.pf-under-review{background:#f59e0b;color:#1a1a1a}
+.pf-accepted{background:#15803d}.pf-closed{background:#374151}.pf-interesting{background:#7dd3fc;color:#06222f}.pf-question{background:#8b5cf6}.pf-guide{background:#0ea5e9}
+@media(max-width:860px){.fstat,.flast{display:none}}
