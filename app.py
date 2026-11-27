@@ -34,10 +34,11 @@ def _server():
      ('Complaints','Player and administrator complaints',1,[('Player Complaints','Report rule-breaking players'),('Administrator Complaints','Report administrator misconduct')]),
      ('Applications','Administrator and leader applications',1,[('Administrator Applications','Apply to join the admin team'),('Leader Applications','Apply to lead an organization or gang')]),
      ('State organizations','Official state factions',1,STATE),
-     ('Gangs','Street gangs',1,[(n,f'{n} gang section') for n in ('Ballas','Families','Vagos','Marabunta','Bloods')]),
+     ('Ghetto','Gangs and street organizations',1,[(n,f'{n} gang section') for n in ('Ballas','Families','Vagos','Marabunta','Bloods')]),
      ('Private organizations','Player-run businesses and groups',1,[]),
      ("Radio station 'LifeInvader'",'Ads, social posts and news',1,[]),
-     ('Role Play biographies','Character biographies',1,[]),('Global events','Server-wide events',1,[]),
+     ('Role Play biographies','Character biographies',1,[('Civilian Biographies','Biographies of civilian characters'),('State Organization Biographies','Biographies of state faction members'),('Ghetto Biographies','Biographies of gang members')]),
+     ('Global events','Server-wide events',1,[('Event Announcements','Upcoming and ongoing events'),('Event Results','Results and winners'),('IC Events','In-character events')]),
      ('Archives','Closed and resolved topics',6,[])]
 SECTIONS = [('Main Forum',[('Announcements','Official news from the PrestigeRP team',6,[]),('Server Rules','Rules every player must follow',6,[]),
      ('Discussions','General community talk',1,[]),('Suggestions','Ideas to improve PrestigeRP',1,[])]),
@@ -134,7 +135,7 @@ def forum_row(db, c):
     last = '<span class="muted">No threads yet</span>'
     if lt:
         last = f'{avatar(lt["username"],lt["uid"],34)}<div>{pfx(lt["prefix"])} <a href="/thread/{lt["id"]}">{e(lt["title"][:28])}</a><div class="muted">{ago(lt["last_post"])} · <b style="color:{lt["color"]}">{e(lt["username"])}</b></div></div>'
-    return f"""<div class="frow"><div class="ficon{' on' if tc else ''}">{CHAT}</div><div class="fmain"><a class="fname{' bold' if tc else ''}" href="/category/{c["id"]}">{e(c["name"])}</a> {new}{subs}
+    return f"""<div class="frow"><div class="ficon{' on' if tc or kids else ''}">{CHAT}</div><div class="fmain"><a class="fname{' bold' if tc or kids else ''}" href="/category/{c["id"]}">{e(c["name"])}</a> {new}{subs}
 {f'<div class="muted">{e(c["descr"])}</div>' if c['descr'] and not kids else ''}</div><div class="fstat"><b>{fmtn(tc)}</b>Threads</div><div class="fstat"><b>{fmtn(pc)}</b>Messages</div><div class="flast">{last}</div></div>"""
 def forum_index(db):
     groups = db.execute('SELECT * FROM categories WHERE parent_id IS NULL ORDER BY pos').fetchall(); out = ''
