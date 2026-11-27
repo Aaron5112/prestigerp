@@ -37,10 +37,11 @@ def _server():
      ('Gangs','Street gangs',1,[(n,f'{n} gang section') for n in ('Ballas','Families','Vagos','Marabunta','Bloods')]),
      ('Private organizations','Player-run businesses and groups',1,[]),
      ("Radio station 'LifeInvader'",'Ads, social posts and news',1,[]),
+     ('Role Play biographies','Character biographies',1,[]),('Global events','Server-wide events',1,[]),
      ('Archives','Closed and resolved topics',6,[])]
 SECTIONS = [('Main Forum',[('Announcements','Official news from the PrestigeRP team',6,[]),('Server Rules','Rules every player must follow',6,[]),
      ('Discussions','General community talk',1,[]),('Suggestions','Ideas to improve PrestigeRP',1,[])]),
-   ('Server #1',_server()),('Server #2',_server())]
+   ('Server #1 | EN',_server())]
 
 def conn():
     c = sqlite3.connect(DB); c.row_factory = sqlite3.Row; c.execute('PRAGMA foreign_keys=ON'); return c
@@ -80,6 +81,7 @@ LOGO = '<svg viewBox="0 0 40 40" width="34" height="34"><path d="M20 2 36 10v14c
 
 def layout(u, title, body, q=''):
     nav = [('/','Home'),('/forum','Forum'),('/members','Members'),('/staff','Staff Team')]
+    if u and can(u, 'admin_panel'): nav.append(('/admin/forums', '⚙️ Manage forums'))
     links = ''.join(f'<a href="{h}">{t}</a>' for h, t in nav)
     if u:
         right = f'<a class="usr" href="/profile/{u["id"]}">{avatar(u["username"],u["id"],26)} {e(u["username"])}</a><a href="/settings">Settings</a><a href="/logout">Logout</a>'
@@ -105,7 +107,7 @@ def home(db, u):
     if not u: hero += '<a class="btn" href="/register">Create your account</a> <a class="btn ghost" href="/login">Log in</a>'
     hero += '</section>'
     on = ', '.join(f'<a style="color:{o["color"]}" href="/profile/{o["id"]}">{e(o["username"])}</a>' for o in online) or 'No members online right now'
-    return hero + stats + forum_index(db) + f'<div class="panel"><h3>🟢 Online now ({len(online)})</h3><p>{on}</p></div>'
+    return '<h1 class="pagehead">Forums</h1>' + forum_index(db)
 
 CHAT = '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 4h16v12H9l-5 4z"/><path d="M8 8h8M8 12h5"/></svg>'
 fmtn = lambda n: f'{n/1000:.1f}K' if n >= 1000 else str(n)
@@ -147,7 +149,8 @@ def category(db, u, cid, msg=''):
     trail, p = [], c['parent_id']
     while p:
         a = db.execute('SELECT * FROM categories WHERE id=?', (p,)).fetchone(); trail.insert(0, f'<a href="/category/{a["id"]}">{e(a["name"])}</a>'); p = a['parent_id']
-    crumb = '<div class="crumb"><a href="/">Home</a> › <a href="/forum">Forums</a> › ' + ''.join(t + ' › ' for t in trail) + e(c['name']) + '</div>'
+    gs = 'Game Section › ' if trail and 'Server #' in trail[0] else ''
+    crumb = '<div class="crumb"><a href="/">Home</a> › <a href="/forum">Forums</a> › ' + ('Game Section' if c['parent_id'] is None and c['name'].startswith('Server #') else gs + ''.join(t + ' › ' for t in trail) + e(c['name'])) + '</div>'
     return f'{crumb}<div class="ptitle"><h1>{e(c["name"])}</h1></div><section class="group">' + ''.join(forum_row(db, k) for k in kids) + '</section>'
 
 def forum_index_old(db):
@@ -271,6 +274,23 @@ def settings_page(u, msg='', ok=False):
 <img id="prev" style="display:none;width:96px;height:96px;border-radius:50%;object-fit:cover"><input type="hidden" name="avatar" id="avatar">
 <label>Bio (max 500 characters)</label><textarea name="bio" rows="6" maxlength="500">{e(u["bio"])}</textarea><button class="btn">Save changes</button></form>{SETTINGS_JS}"""
 
+def flat(db, pid=None, d=0):
+    for c in db.execute('SELECT * FROM categories WHERE parent_id IS ? ORDER BY pos', (pid,)).fetchall():
+        yield c, d
+        yield from flat(db, c['id'], d + 1)
+def forums_admin(db, msg='', ok=False):
+    rows = ''.join(f"""<form method="post" class="arow" style="margin-left:{d*26}px"><input type="hidden" name="id" value="{c["id"]}">
+<input name="name" value="{e(c["name"])}" required maxlength="60"><input name="descr" value="{e(c["descr"])}" placeholder="Description" maxlength="120">
+<input name="rank" type="number" min="0" max="999" value="{c["post_rank"]}" title="Minimum role rank needed to start threads" style="width:70px">
+<button class="btn" name="act" value="save">Save</button><button class="btn red" name="act" value="delete" onclick="return confirm('Delete this forum and ALL threads inside it?')">Delete</button></form>"""
+        for c, d in flat(db))
+    opts = '<option value="0">— Top-level section —</option>' + ''.join(f'<option value="{c["id"]}">{"– "*d}{e(c["name"])}</option>' for c, d in flat(db))
+    return f"""<h1>⚙️ Manage forums</h1>{flash(msg, 'ok' if ok else 'err')}<div class="panel"><h3>Create a forum / sub-forum</h3><form method="post" class="arow">
+<input type="hidden" name="act" value="add"><input name="name" placeholder="Name" required maxlength="60"><input name="descr" placeholder="Description (optional)" maxlength="120">
+<select name="parent">{opts}</select><input name="rank" type="number" min="0" value="1" title="Minimum rank to start threads" style="width:70px"><button class="btn">Create</button></form>
+<p class="muted">The number is the minimum role rank allowed to start threads (1 = Player, 6 = Moderator…). Pick a parent to make a sub-forum.</p></div>
+<div class="panel"><h3>All forums</h3>{rows}</div>"""
+
 # ---------------------------------------------------------------- server
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -343,6 +363,22 @@ class H(BaseHTTPRequestHandler):
             tok = secrets.token_urlsafe(32)
             db.execute('INSERT INTO sessions VALUES(?,?,?)', (tok, uid, int(time.time()))); db.commit()
             return redir('/', [('Set-Cookie', f'sid={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000')])
+        if path == '/admin/forums':
+            if not can(u, 'admin_panel'): return (403, layout(u, 'Forbidden', '<h1>403</h1><p>You do not have permission.</p>'), ())
+            if method == 'GET': return page('Manage forums', forums_admin(db))
+            act, msg = form.get('act'), 'Done.'
+            if act == 'add' and form.get('name', '').strip():
+                par = int(form.get('parent') or 0) or None
+                pos = db.execute('SELECT COALESCE(MAX(pos),0)+1 FROM categories').fetchone()[0]
+                db.execute('INSERT INTO categories(parent_id,name,descr,icon,pos,post_rank) VALUES(?,?,?,?,?,?)',
+                  (par, form['name'].strip()[:60], form.get('descr', '').strip()[:120], '', pos, int(form.get('rank') or 1))); msg = 'Forum created.'
+            elif act == 'save' and form.get('id', '').isdigit() and form.get('name', '').strip():
+                db.execute('UPDATE categories SET name=?,descr=?,post_rank=? WHERE id=?', (form['name'].strip()[:60], form.get('descr', '').strip()[:120], int(form.get('rank') or 1), int(form['id']))); msg = 'Saved.'
+            elif act == 'delete' and form.get('id', '').isdigit():
+                ids = subtree(db, int(form['id'])); ph = ','.join('?' * len(ids))
+                db.execute(f'DELETE FROM posts WHERE thread_id IN (SELECT id FROM threads WHERE cat_id IN ({ph}))', ids)
+                db.execute(f'DELETE FROM threads WHERE cat_id IN ({ph})', ids); db.execute(f'DELETE FROM categories WHERE id IN ({ph})', ids); msg = 'Forum deleted.'
+            db.commit(); return page('Manage forums', forums_admin(db, msg, True))
         m = re.fullmatch(r'/category/(\d+)', path)
         if m: r = category(db, u, int(m[1])); return page('Category', r) if r else notfound
         m = re.fullmatch(r'/category/(\d+)/new', path)
