@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PrestigeRP Forum - phase 1. Run: python3 app.py  ->  http://localhost:8000
 The FIRST account registered automatically becomes Owner."""
-import sqlite3, os, re, html, hashlib, secrets, time, datetime
+import sqlite3, os, re, html, hashlib, secrets, time, datetime, hmac, random, zlib, struct, base64, math
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 from http.cookies import SimpleCookie
@@ -26,23 +26,23 @@ ROLES = [
  ('forum_admin','Forum Administrator',10,'#ef4444','view,reply,thread,submit,moderate,review,ban,logs,manage_users,manage_staff,admin_panel'),
  ('owner','Owner',11,'#dc2626','*'),
 ]
-PREFIXES = ['Important','Pending review','Under review','Accepted','Rejected','Closed','Interesting','Discussion','Question','Guide']
+PREFIXES = ['Important','Pending review','On consideration','Reviewed','Approved','Rejected','Interesting','Closed']
+NOPFX = ('Private organizations', "Radio station 'LifeInvader'")
 STATE = [('LSPD','Los Santos Police Department'),('SAHP','San Andreas Highway Patrol'),('FIB','Federal Investigation Bureau'),('NG','National Guard'),
          ('EMS','Emergency Medical Services'),('Government','Government of San Andreas'),('DOC','Department of Corrections')]
+def F(n, d='', r=1, k=()): return (n, d, r, list(k))
 def _server():
-    return [('Server Rules','Rules every player must follow',6,[]),
-     ('Complaints','Player and administrator complaints',1,[('Player Complaints','Report rule-breaking players'),('Administrator Complaints','Report administrator misconduct')]),
-     ('Applications','Administrator and leader applications',1,[('Administrator Applications','Apply to join the admin team'),('Leader Applications','Apply to lead an organization or gang')]),
-     ('State organizations','Official state factions',1,STATE),
-     ('Ghetto','Gangs and street organizations',1,[(n,f'{n} gang section') for n in ('Ballas','Families','Vagos','Marabunta','Bloods')]),
-     ('Private organizations','Player-run businesses and groups',1,[]),
-     ("Radio station 'LifeInvader'",'Ads, social posts and news',1,[]),
-     ('Role Play biographies','Character biographies',1,[('Civilian Biographies','Biographies of civilian characters'),('State Organization Biographies','Biographies of state faction members'),('Ghetto Biographies','Biographies of gang members')]),
-     ('Global events','Server-wide events',1,[('Event Announcements','Upcoming and ongoing events'),('Event Results','Results and winners'),('IC Events','In-character events')]),
-     ('Archives','Closed and resolved topics',6,[])]
-SECTIONS = [('Main Forum',[('Server Rules','Rules every player must follow',6,[]),
-     ('Suggestions','Ideas to improve PrestigeRP',1,[])]),
-   ('Server #1 | EN',_server())]
+    arc = lambda: F('Archive', '', 6)
+    return [F('Server Rules', '', 6),
+     F('Complaints', '', 6, [F('Complaints about administrators and assistants', '', 1, [arc()]), F('Complaints about players', '', 1, [arc()])]),
+     F('Applications', '', 6, [F('Application for admins', '', 1, [arc()]), F('Application for leaders', '', 1, [arc()])]),
+     F('State organizations', '', 6, [F(n, d) for n, d in STATE]),
+     F('Ghetto', '', 6, [F(n) for n in ('Ballas', 'Families', 'Vagos', 'Marabunta', 'Bloods')]),
+     F('Private organizations'), F("Radio station 'LifeInvader'"),
+     F('Role Play biographies', '', 1, [F('Approved biographies'), F('Rejected biographies')]),
+     F('Global events', '', 1, [arc()])]
+SECTIONS = [('Main Forum', [F('Server Rules', 'Rules every player must follow', 6), F('Suggestions', 'Ideas to improve PrestigeRP')]),
+            ('Server #1 | EN', _server())]
 
 def conn():
     c = sqlite3.connect(DB); c.row_factory = sqlite3.Row; c.execute('PRAGMA foreign_keys=ON'); return c
@@ -53,10 +53,13 @@ def init():
     CREATE TABLE IF NOT EXISTS roles(key TEXT PRIMARY KEY,name TEXT,rank INT,color TEXT,perms TEXT);
     CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT UNIQUE COLLATE NOCASE,pw TEXT,salt TEXT,nickname TEXT,dob TEXT,email TEXT UNIQUE COLLATE NOCASE,bio TEXT DEFAULT '',avatar TEXT,
       character TEXT,player_id INT,role TEXT DEFAULT 'member',banned INT DEFAULT 0,created INT,last_seen INT);
+    CREATE TABLE IF NOT EXISTS reads(user_id INT,thread_id INT,ts INT,PRIMARY KEY(user_id,thread_id));
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id INT,created INT);
     CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY,parent_id INT,name TEXT,descr TEXT,icon TEXT,pos INT,post_rank INT DEFAULT 1);
-    CREATE TABLE IF NOT EXISTS threads(id INTEGER PRIMARY KEY,cat_id INT,user_id INT,title TEXT,prefix TEXT,created INT,last_post INT,pinned INT DEFAULT 0,locked INT DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS threads(id INTEGER PRIMARY KEY,cat_id INT,user_id INT,title TEXT,prefix TEXT,created INT,last_post INT,pinned INT DEFAULT 0,locked INT DEFAULT 0,views INT DEFAULT 0);
     CREATE TABLE IF NOT EXISTS posts(id INTEGER PRIMARY KEY,thread_id INT,user_id INT,body TEXT,created INT);''')
+    try: c.execute('ALTER TABLE threads ADD COLUMN views INT DEFAULT 0')
+    except sqlite3.OperationalError: pass
     for col in ('nickname TEXT', 'dob TEXT'):
         try: c.execute('ALTER TABLE users ADD COLUMN ' + col)
         except sqlite3.OperationalError: pass
@@ -66,14 +69,64 @@ def init():
         def add(parent, name, descr='', rank=1):
             n[0] += 1
             return c.execute('INSERT INTO categories(parent_id,name,descr,icon,pos,post_rank) VALUES(?,?,?,?,?,?)', (parent, name, descr, '', n[0], rank)).lastrowid
-        for sec, forums in SECTIONS:
-            sid = add(None, sec)
-            for name, descr, rank, subs in forums:
-                fid = add(sid, name, descr, rank)
-                for sn, sd in subs: add(fid, sn, sd)
+        def seed(parent, items):
+            for name, descr, rank, kids in items: seed(add(parent, name, descr, rank), kids)
+        for sec, forums in SECTIONS: seed(add(None, sec), forums)
     c.commit(); c.close()
 
 def hash_pw(pw, salt): return hashlib.scrypt(pw.encode(), salt=bytes.fromhex(salt), n=2**14, r=8, p=1).hex()
+# ---------------------------------------------------------------- bot protection (no external services)
+SECRET = os.environ.get('SECRET_KEY', secrets.token_hex(32)).encode()
+USED, HITS = {}, {}
+FONT = {'0':(14,17,19,21,25,17,14),'1':(4,12,4,4,4,4,14),'2':(14,17,1,2,4,8,31),'3':(31,2,4,2,1,17,14),'4':(2,6,10,18,31,2,2),
+        '5':(31,16,30,1,1,17,14),'6':(6,8,16,30,17,17,14),'7':(31,1,2,4,8,8,8),'8':(14,17,17,14,17,17,14),'9':(14,17,17,15,1,2,12)}
+def sign(*a): return hmac.new(SECRET, '|'.join(map(str, a)).encode(), hashlib.sha256).hexdigest()[:32]
+def new_challenge():
+    ans = ''.join(secrets.choice('0123456789') for _ in range(6)); ts = int(time.time()); nonce = secrets.token_hex(6)
+    return f'{ts}.{nonce}.{sign(ans, ts, nonce)}', ans
+def check_captcha(token, answer):
+    bad = 'Wrong verification code. Please try the new one.'
+    try: ts, nonce, sig = token.split('.'); ts = int(ts)
+    except Exception: return bad
+    now = int(time.time())
+    for k in [k for k, v in USED.items() if now - v > 1200]: USED.pop(k, None)
+    if nonce in USED or now - ts > 900: return bad
+    USED[nonce] = ts  # one attempt per code
+    if now - ts < 3: return 'You submitted too fast. Please try again.'
+    return None if hmac.compare_digest(sig, sign(answer.strip(), ts, nonce)) else bad
+def throttle(key, limit, window):
+    now = time.time(); h = [t for t in HITS.get(key, []) if now - t < window]
+    if len(h) >= limit: HITS[key] = h; return True
+    h.append(now); HITS[key] = h; return False
+def png_captcha(code):
+    W, H = 210, 64; rnd = random.SystemRandom(); px = bytearray([238, 242, 255] * (W * H))
+    def put(x, y, c):
+        if 0 <= x < W and 0 <= y < H: i = (y * W + x) * 3; px[i:i + 3] = bytes(c)
+    def line(c, w=1):
+        x1, y1, x2, y2 = rnd.randint(0, W), rnd.randint(0, H), rnd.randint(0, W), rnd.randint(0, H)
+        for t in range(150):
+            for d in range(w): put(x1 + (x2 - x1) * t // 150, y1 + (y2 - y1) * t // 150 + d, c)
+    for _ in range(3): line((170, 178, 214))
+    for i, ch in enumerate(code):
+        sc = rnd.randint(3, 4); x0 = 10 + i * 32 + rnd.randint(-2, 2); y0 = rnd.randint(6, 20); ph = rnd.random() * 6
+        col = rnd.choice([(30, 58, 138), (76, 29, 149), (15, 118, 110), (127, 29, 29)])
+        for r, row in enumerate(FONT[ch]):
+            for b in range(5):
+                if row >> (4 - b) & 1:
+                    for dy in range(sc):
+                        for dx in range(sc): put(x0 + b * sc + dx + int(3 * math.sin(ph + r * .8)), y0 + r * sc + dy, col)
+    for _ in range(2): line((130, 140, 190), 1)
+    for _ in range(260): put(rnd.randint(0, W), rnd.randint(0, H), rnd.choice([(120, 130, 170), (205, 210, 235)]))
+    raw = b''.join(b'\x00' + bytes(px[y * W * 3:(y + 1) * W * 3]) for y in range(H))
+    ck = lambda t, d: struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+    png = b'\x89PNG\r\n\x1a\n' + ck(b'IHDR', struct.pack('>IIBBBBB', W, H, 8, 2, 0, 0, 0)) + ck(b'IDAT', zlib.compress(raw)) + ck(b'IEND', b'')
+    return base64.b64encode(png).decode()
+def captcha_html():
+    token, ans = new_challenge()
+    return f"""<label>Verification — type the 6 digits you see</label><div class="cap"><img src="data:image/png;base64,{png_captcha(ans)}" width="210" height="64" alt="Verification code"><a href="/register" class="muted">↻ New code</a></div>
+<input name="captcha" required inputmode="numeric" pattern="[0-9]{{6}}" maxlength="6" autocomplete="off" placeholder="Enter the 6 digits"><input type="hidden" name="ctoken" value="{token}">
+<div class="hp" aria-hidden="true"><input name="website" tabindex="-1" autocomplete="off"></div>"""
+
 def valid_dob(v):
     try: d = datetime.date.fromisoformat(v)
     except Exception: return False
@@ -192,8 +245,8 @@ def category_old(db, u, cid, msg=''):
           ('<a class="btn ghost" href="/login">Log in to post</a>' if not u else '<span class="muted">Only higher ranks can start threads here.</span>')
     return f'<div class="crumb"><a href="/forum">Forum</a> › {e(c["name"])}</div><div class="bar"><h1>{c["icon"]} {e(c["name"])}</h1>{btn}</div>{flash(msg)}<section class="group">{rows}</section>'
 
-def new_thread_form(c, msg='', f={}):
-    opts = ''.join(f'<option{" selected" if f.get("prefix")==p else ""}>{p}</option>' for p in PREFIXES)
+def new_thread_form(c, msg='', f={}, staff=False):
+    opts = ''.join(f'<option{" selected" if f.get("prefix")==p else ""}>{p}</option>' for p in ([''] + (PREFIXES if staff else ['Pending review', 'Interesting'])))
     return f'''<div class="crumb"><a href="/forum">Forum</a> › <a href="/category/{c["id"]}">{e(c["name"])}</a> › New thread</div>{flash(msg)}
 <form method="post" class="panel form"><label>Prefix</label><select name="prefix">{opts}</select><label>Title</label>
 <input name="title" maxlength="120" required value="{e(f.get("title",""))}"><label>Message (add evidence links on separate lines)</label>
@@ -209,7 +262,7 @@ def thread(db, u, tid, msg=''):
     reply = ('<div class="muted panel">This thread is locked.</div>' if t['locked'] else
       f'<form method="post" action="/thread/{tid}/reply" class="panel form"><label>Reply</label><textarea name="body" rows="5" required></textarea><button class="btn">Post reply</button></form>'
       if u and can(u,'reply') else '<div class="panel muted"><a href="/login">Log in</a> to reply.</div>')
-    return f'<div class="crumb"><a href="/forum">Forum</a> › <a href="/category/{t["cid"]}">{e(t["cname"])}</a></div><h1>{pfx(t["prefix"])} {e(t["title"])}</h1>{flash(msg)}{ph}{reply}'
+    return f'<div class="crumb"><a href="/forum">Forum</a> › <a href="/category/{t["cid"]}">{e(t["cname"])}</a></div><h1>{pfx(t["prefix"])} {e(t["title"])}</h1>{flash(msg)}{modbar(u,t)}{ph}{reply}'
 
 EYE = '<button type="button" class="eye" title="Show / hide password" onclick="var i=this.previousElementSibling;i.type=i.type==\'password\'?\'text\':\'password\'">👁</button>'
 def auth_page(kind, msg='', f={}):
@@ -219,10 +272,11 @@ def auth_page(kind, msg='', f={}):
     mail = f"""<label>Email</label><input name="email" type="email" required value="{e(f.get("email",""))}">
 <label>Date of birth</label><input name="dob" type="date" required max="{today}" value="{e(f.get("dob",""))}">""" if reg else ''
     pw2 = f'<label>Confirm password</label><div class="pw"><input name="pw2" type="password" required>{EYE}</div>' if reg else ''
+    cap = captcha_html() if reg else ''
     alt = '<p class="muted">Already registered? <a href="/login">Log in</a></p>' if reg else '<p class="muted">No account? <a href="/register">Register</a></p>'
     return f"""<div class="authbox panel"><h1>{"Create account" if reg else "Log in"}</h1>{flash(msg)}<form method="post" class="form">{extra}
 <label>{"Username" if reg else "Username or email"}</label><input name="username" required maxlength="60" value="{e(f.get("username",""))}">{mail}
-<label>Password</label><div class="pw"><input name="pw" type="password" required minlength="{8 if reg else 1}">{EYE}</div>{pw2}<button class="btn">{"Register" if reg else "Log in"}</button></form>{alt}</div>"""
+<label>Password</label><div class="pw"><input name="pw" type="password" required minlength="{8 if reg else 1}">{EYE}</div>{pw2}{cap}<button class="btn">{"Register" if reg else "Log in"}</button></form>{alt}</div>"""
 
 def members(db):
     rows = ''.join(f'''<div class="row"><div class="ico">{avatar(m["username"],m["id"])}</div><div class="grow"><a class="cat" href="/profile/{m["id"]}">{e(m["username"])}</a>
@@ -286,6 +340,50 @@ def settings_page(u, msg='', ok=False):
 <label>Profile picture (any image — it is cropped to a square automatically)</label><input type="file" id="pic" accept="image/*">
 <img id="prev" style="display:none;width:96px;height:96px;border-radius:50%;object-fit:cover"><input type="hidden" name="avatar" id="avatar">
 <label>Nickname</label><input name="nickname" maxlength="24" value="{e(u["nickname"] or "")}"><label>Bio (max 500 characters)</label><textarea name="bio" rows="6" maxlength="500">{e(u["bio"])}</textarea><button class="btn">Save changes</button></form>{SETTINGS_JS}"""
+
+def modbar(u, t):
+    if not can(u, 'moderate'): return ''
+    opts = ''.join(f'<option{" selected" if t["prefix"]==p else ""}>{p}</option>' for p in [''] + PREFIXES)
+    return f'<form method="post" action="/thread/{t["id"]}/mod" class="panel arow"><b>Staff:</b><select name="prefix">{opts}</select><button class="btn" name="act" value="prefix">Set status</button><button class="btn" name="act" value="pin">{"Unpin" if t["pinned"] else "Pin"}</button><button class="btn" name="act" value="lock">{"Unlock" if t["locked"] else "Lock"}</button></form>'
+def trow(db, u, t):
+    dot = '<i class="udot"></i>' if u and (t['rts'] is None or t['rts'] < t['last_post']) else ''
+    new = time.time() - t['created'] < 86400
+    lp = db.execute('SELECT u.username,u.id,r.color FROM posts p JOIN users u ON u.id=p.user_id JOIN roles r ON r.key=u.role WHERE p.thread_id=? ORDER BY p.id DESC LIMIT 1', (t['id'],)).fetchone()
+    icons = ('<span title="Locked">🔒</span>' if t['locked'] else '') + ('<span title="Pinned">📌</span>' if t['pinned'] else '')
+    nb = ' <span class="new">NEW</span>' if new else ''
+    return f"""<div class="trow"><div class="tav">{dot}{avatar(t["username"],t["uid"],40)}</div><div class="tmain">{pfx(t["prefix"])} <a class="tt{' bold' if new else ''}" href="/thread/{t["id"]}">{e(t["title"])}</a>{nb}
+<div class="muted"><b style="color:{t["color"]}">{e(t["username"])}</b> · {ago(t["created"])}</div></div><div class="tmi">{icons}</div><div class="tcol">{t["rc"]}</div><div class="tcol">{fmtn(t["views"])}</div>
+<div class="tlast">{ago(t["last_post"])}<br><b style="color:{lp["color"]}">{e(lp["username"])}</b></div>{avatar(lp["username"],lp["id"],28)}</div>"""
+def category(db, u, cid, msg='', qs=None):
+    qs = qs or {}
+    c = db.execute('SELECT * FROM categories WHERE id=?', (cid,)).fetchone()
+    if not c: return None
+    kids = db.execute('SELECT * FROM categories WHERE parent_id=? ORDER BY pos', (cid,)).fetchall()
+    trail, p = [], c['parent_id']
+    while p:
+        a = db.execute('SELECT * FROM categories WHERE id=?', (p,)).fetchone(); trail.insert(0, f'<a href="/category/{a["id"]}">{e(a["name"])}</a>'); p = a['parent_id']
+    top = c['parent_id'] is None
+    gs = 'Game Section › ' if trail and 'Server #' in trail[0] else ''
+    crumb = '<div class="crumb"><a href="/">Home</a> › <a href="/forum">Forums</a> › ' + ('Game Section' if top and c['name'].startswith('Server #') else gs + ''.join(t + ' › ' for t in trail) + e(c['name'])) + '</div>'
+    canpost = bool(not top and u and can(u, 'thread') and u['rank'] >= c['post_rank'])
+    btn = f'<a class="postbtn" href="/category/{cid}/new">✎ POST THREAD</a>' if canpost else ''
+    out = f'{crumb}{flash(msg)}<div class="ptitle tbar"><h1>{e(c["name"])}</h1>{btn}</div>'
+    if kids: out += '<section class="group">' + ''.join(forum_row(db, k) for k in kids) + '</section>'
+    if top: return out
+    pf = qs.get('prefix', ''); pf = pf if pf in PREFIXES else ''
+    ts = db.execute('SELECT t.*,u.username,u.id uid,r.color,(SELECT COUNT(*)-1 FROM posts p WHERE p.thread_id=t.id) rc,(SELECT ts FROM reads WHERE user_id=? AND thread_id=t.id) rts FROM threads t JOIN users u ON u.id=t.user_id JOIN roles r ON r.key=u.role WHERE t.cat_id=?'
+        + (' AND t.prefix=?' if pf else '') + ' ORDER BY t.pinned DESC,t.last_post DESC LIMIT 100', [u['id'] if u else 0, cid] + ([pf] if pf else [])).fetchall()
+    if kids and not ts and not pf: return out
+    tool = f'<div class="toolbar"><form method="post" action="/category/{cid}/read"><button class="tb">☑</button><button class="tb">MARK READ</button></form></div>' if u else ''
+    flt = f'<details class="filters"><summary>Filters ▾</summary><div><a href="/category/{cid}">All</a>' + ''.join(f'<a href="/category/{cid}?prefix={p.replace(" ", "+")}">{p}</a>' for p in PREFIXES) + '</div></details>'
+    quick = ''
+    if canpost:
+        sel = '' if c['name'] in NOPFX else '<select name="prefix">' + ''.join(f'<option>{x}</option>' for x in (PREFIXES if u['rank'] >= 6 else ['Pending review', 'Interesting'])) + '</select>'
+        quick = f'<form action="/category/{cid}/new" class="quick">{avatar(u["username"],u["id"],36)}<div class="qbox">{sel}<input name="title" placeholder="Thread title" maxlength="120"></div></form>'
+    head = '<div class="thead"><span class="tl">Title</span><span>Replies</span><span>Views</span><span class="tr">Latest</span></div>'
+    rows = ''.join(trow(db, u, t) for t in ts) or '<div class="row muted">No threads here yet.</div>'
+    nop = '' if canpost else '<div class="noperm">YOU HAVE INSUFFICIENT PRIVILEGES TO POST THREADS HERE.</div>'
+    return f'{out}{tool}<section class="group tlist">{flt}{quick}{head}{rows}</section>{nop}'
 
 def flat(db, pid=None, d=0):
     for c in db.execute('SELECT * FROM categories WHERE parent_id IS ? ORDER BY pos', (pid,)).fetchall():
@@ -352,10 +450,14 @@ class H(BaseHTTPRequestHandler):
             kind = path[1:]
             if u: return redir('/')
             if method == 'GET': return page(kind.title(), auth_page(kind))
+            ip = self.headers.get('X-Forwarded-For', '').split(',')[0].strip() or self.client_address[0]
+            if throttle(('try', kind, ip), 15, 600): return (429, layout(u, 'Too many attempts', '<h1>Too many attempts</h1><p>Please wait a few minutes and try again.</p>'), ())
             name = form.get('username', '').strip()
             if kind == 'register':
-                err = None
-                if not re.fullmatch(r'[A-Za-z0-9_]{3,24}', name): err = 'Username: 3-24 letters, numbers or underscores.'
+                err = None; cerr = check_captcha(form.get('ctoken', ''), form.get('captcha', ''))
+                if form.get('website'): err = 'Verification failed.'
+                elif cerr: err = cerr
+                elif not re.fullmatch(r'[A-Za-z0-9_]{3,24}', name): err = 'Username: 3-24 letters, numbers or underscores.'
                 elif len(form.get('pw', '')) < 8: err = 'Password must be at least 8 characters.'
                 elif form.get('pw') != form.get('pw2'): err = 'Passwords do not match.'
                 elif not 2 <= len(form.get('nickname', '').strip()) <= 24: err = 'Nickname must be 2-24 characters.'
@@ -363,6 +465,7 @@ class H(BaseHTTPRequestHandler):
                 elif not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', form.get('email', '').strip()): err = 'Enter a valid email address.'
                 elif db.execute('SELECT 1 FROM users WHERE username=?', (name,)).fetchone(): err = 'That username is taken.'
                 elif db.execute('SELECT 1 FROM users WHERE email=?', (form['email'].strip(),)).fetchone(): err = 'That email is already registered.'
+                elif throttle(('reg', ip), 5, 86400): err = 'Too many accounts were created from your connection. Try again later.'
                 if err: return page('Register', auth_page('register', err, form))
                 salt = secrets.token_hex(16); first = not db.execute('SELECT 1 FROM users').fetchone(); now = int(time.time())
                 uid = db.execute('INSERT INTO users(username,pw,salt,email,nickname,dob,role,created,last_seen) VALUES(?,?,?,?,?,?,?,?,?)',
@@ -393,22 +496,40 @@ class H(BaseHTTPRequestHandler):
                 db.execute(f'DELETE FROM threads WHERE cat_id IN ({ph})', ids); db.execute(f'DELETE FROM categories WHERE id IN ({ph})', ids); msg = 'Forum deleted.'
             db.commit(); return page('Manage forums', forums_admin(db, msg, True))
         m = re.fullmatch(r'/category/(\d+)', path)
-        if m: r = category(db, u, int(m[1])); return page('Category', r) if r else notfound
+        if m: r = category(db, u, int(m[1]), '', {k: v[0] for k, v in qs.items()}); return page('Category', r) if r else notfound
         m = re.fullmatch(r'/category/(\d+)/new', path)
         if m:
             c = db.execute('SELECT * FROM categories WHERE id=? AND parent_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM categories k WHERE k.parent_id=categories.id)', (m[1],)).fetchone()
             if not c: return notfound
             if not u: return redir('/login')
             if not can(u, 'thread') or u['rank'] < c['post_rank']: return page('Forbidden', category(db, u, c['id'], 'You do not have permission to post here.'))
-            if method == 'GET': return page('New thread', new_thread_form(c))
+            if method == 'GET': return page('New thread', new_thread_form(c, '', {k: v[0] for k, v in qs.items()}, staff=u['rank'] >= 6))
             t, b = form.get('title', '').strip(), form.get('body', '').strip()
-            if not t or not b or form.get('prefix') not in PREFIXES: return page('New thread', new_thread_form(c, 'All fields are required.', form))
-            now = int(time.time())
-            tid = db.execute('INSERT INTO threads(cat_id,user_id,title,prefix,created,last_post) VALUES(?,?,?,?,?,?)', (c['id'], u['id'], t[:120], form['prefix'], now, now)).lastrowid
-            db.execute('INSERT INTO posts(thread_id,user_id,body,created) VALUES(?,?,?,?)', (tid, u['id'], b[:10000], now)); db.commit()
+            if not t or not b or form.get('prefix', '') not in PREFIXES + ['']: return page('New thread', new_thread_form(c, 'All fields are required.', form, staff=u['rank'] >= 6))
+            now = int(time.time()); pre = form.get('prefix', '')
+            if u['rank'] < 6 and pre not in ('', 'Pending review', 'Interesting'): pre = 'Pending review'
+            tid = db.execute('INSERT INTO threads(cat_id,user_id,title,prefix,created,last_post) VALUES(?,?,?,?,?,?)', (c['id'], u['id'], t[:120], pre, now, now)).lastrowid
+            db.execute('INSERT INTO posts(thread_id,user_id,body,created) VALUES(?,?,?,?)', (tid, u['id'], b[:10000], now)); db.execute('INSERT OR REPLACE INTO reads VALUES(?,?,?)', (u['id'], tid, now)); db.commit()
             return redir(f'/thread/{tid}')
         m = re.fullmatch(r'/thread/(\d+)', path)
-        if m: r = thread(db, u, int(m[1])); return page('Thread', r) if r else notfound
+        if m:
+            db.execute('UPDATE threads SET views=views+1 WHERE id=?', (m[1],))
+            if u: db.execute('INSERT OR REPLACE INTO reads VALUES(?,?,?)', (u['id'], int(m[1]), int(time.time())))
+            db.commit(); r = thread(db, u, int(m[1])); return page('Thread', r) if r else notfound
+        m = re.fullmatch(r'/category/(\d+)/read', path)
+        if m and method == 'POST':
+            if u:
+                ids = subtree(db, int(m[1])); ph = ','.join('?' * len(ids))
+                db.execute(f'INSERT OR REPLACE INTO reads SELECT ?,id,? FROM threads WHERE cat_id IN ({ph})', [u['id'], int(time.time())] + ids); db.commit()
+            return redir(f'/category/{m[1]}')
+        m = re.fullmatch(r'/thread/(\d+)/mod', path)
+        if m and method == 'POST':
+            if not can(u, 'moderate'): return redir('/')
+            act = form.get('act')
+            if act == 'pin': db.execute('UPDATE threads SET pinned=1-pinned WHERE id=?', (m[1],))
+            elif act == 'lock': db.execute('UPDATE threads SET locked=1-locked WHERE id=?', (m[1],))
+            elif act == 'prefix' and form.get('prefix', '') in PREFIXES + ['']: db.execute('UPDATE threads SET prefix=? WHERE id=?', (form['prefix'], m[1]))
+            db.commit(); return redir(f'/thread/{m[1]}')
         m = re.fullmatch(r'/thread/(\d+)/reply', path)
         if m and method == 'POST':
             t = db.execute('SELECT * FROM threads WHERE id=?', (m[1],)).fetchone()
@@ -417,7 +538,7 @@ class H(BaseHTTPRequestHandler):
             b = form.get('body', '').strip(); now = int(time.time())
             if b:
                 db.execute('INSERT INTO posts(thread_id,user_id,body,created) VALUES(?,?,?,?)', (t['id'], u['id'], b[:10000], now))
-                db.execute('UPDATE threads SET last_post=? WHERE id=?', (now, t['id'])); db.commit()
+                db.execute('UPDATE threads SET last_post=? WHERE id=?', (now, t['id'])); db.execute('INSERT OR REPLACE INTO reads VALUES(?,?,?)', (u['id'], t['id'], now)); db.commit()
             return redir(f'/thread/{t["id"]}')
         if path == '/settings':
             if not u: return redir('/login')
