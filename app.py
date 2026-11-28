@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """PrestigeRP Forum - phase 1. Run: python3 app.py  ->  http://localhost:8000
 The FIRST account registered automatically becomes Owner."""
+from html.parser import HTMLParser
 import sqlite3, os, re, html, hashlib, secrets, time, datetime, hmac, random, zlib, struct, base64, math
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
@@ -259,9 +260,9 @@ def thread(db, u, tid, msg=''):
     posts = db.execute('''SELECT p.*,u.username,u.nickname,u.role,u.last_seen,u.created ucr,(SELECT COUNT(*) FROM posts x WHERE x.user_id=u.id) msgs,r.name rname,r.color rcolor FROM posts p JOIN users u ON u.id=p.user_id
       JOIN roles r ON r.key=u.role WHERE thread_id=? ORDER BY p.id''', (tid,)).fetchall()
     ph = ''.join(f'''<div class="post"><div class="side">{card({"username":p["username"],"nickname":p["nickname"],"id":p["user_id"],"last_seen":p["last_seen"],"role":p["role"],"rname":p["rname"],"color":p["rcolor"],"created":p["ucr"]},p["msgs"])}<small>{e(p["nickname"] or "")}</small></div>
-<div class="content"><div class="muted">{fmt(p["created"])}</div><div class="text">{bb(p["body"])}</div></div></div>''' for p in posts)
+<div class="content"><div class="muted">{fmt(p["created"])}</div><div class="text">{render_body(p["body"])}</div></div></div>''' for p in posts)
     reply = ('<div class="muted panel">This thread is locked.</div>' if t['locked'] else
-      f'<form method="post" action="/thread/{tid}/reply" class="panel form"><label>Reply</label><textarea name="body" rows="5" required></textarea><button class="btn">Post reply</button></form>'
+      f'<form method="post" action="/thread/{tid}/reply" class="panel form"><label>Reply</label>{editor_html("")}<button class="btn">Post reply</button></form>'
       if u and can(u,'reply') else '<div class="panel muted"><a href="/login">Log in</a> to reply.</div>')
     return f'<div class="crumb"><a href="/forum">Forum</a> › <a href="/category/{t["cid"]}">{e(t["cname"])}</a></div><h1>{pfx(t["prefix"])} {e(t["title"])}</h1>{flash(msg)}{modbar(u,t,db)}{ph}{reply}'
 
@@ -409,10 +410,9 @@ def thread_form(c, spec, allowed, f, msg=''):
     rows = ''.join(f"""<div class="frm"><div class="fl"><b>{e(l)}:</b><small>Required</small></div><div class="fi"><input name="f{i}" type="{'date' if k == 'date' else 'text'}" required value="{e(f.get(f'f{i}', ''))}">{f'<div class="hint">{e(h)}</div>' if h else ''}</div></div>""" for i, (l, h, k) in enumerate(spec))
     return f"""<div class="crumb"><a href="/forum">Forums</a> › <a href="/category/{c["id"]}">{e(c["name"])}</a></div><div class="ptitle"><h1>Post thread</h1></div>{flash(msg)}
 <form method="post" class="group nform"><div class="titlerow">{sel}<input name="title" placeholder="Thread title" required maxlength="120" value="{e(f.get("title", ""))}"></div>
-<div class="ed"><div class="etb"><button type="button" onclick="wrap('[b]','[/b]')"><b>B</b></button><button type="button" onclick="wrap('[i]','[/i]')"><i>I</i></button><button type="button" onclick="addlink()">🔗</button><button type="button" onclick="wrap('[quote]','[/quote]')">❝</button></div>
-<textarea name="body" id="body" rows="8">{e(f.get("body", ""))}</textarea></div>{rows}
+{editor_html(f.get("body", ""))}{rows}
 <div class="frm"><div class="fl">Options:</div><div class="fi"><label class="chk"><input type="checkbox" name="watch" value="1" checked> Watch this thread…</label><label class="chk sub"><input type="checkbox" disabled> and receive email notifications <span class="muted">(coming soon)</span></label></div></div>
-<div class="fbar"><button class="postbtn">✎ POST THREAD</button></div></form>{FORM_JS}"""
+<div class="fbar"><button class="postbtn">✎ POST THREAD</button></div></form>"""
 def roles_post(db, u, key, form):
     owner = u['perms'] == '*'
     r = db.execute('SELECT * FROM roles WHERE key=?', (key,)).fetchone() if key != 'new' else None
@@ -478,6 +478,97 @@ def pw_page(msg='', ok=False):
     return f"""<div class="authbox panel"><h1>Password and security</h1>{flash(msg, 'ok' if ok else 'err')}<form method="post" class="form"><label>Current password</label><div class="pw"><input name="old" type="password" required>{eye}</div>
 <label>New password (min. 8 characters)</label><div class="pw"><input name="new" type="password" required minlength="8">{eye}</div><label>Repeat new password</label><div class="pw"><input name="new2" type="password" required>{eye}</div>
 <button class="btn">Change password</button></form><p class="muted">Changing your password logs you out on all other devices.</p></div>"""
+
+# ---------------------------------------------------------------- rich-text editor + HTML sanitizer
+OKTAGS = {'b','strong','i','em','u','s','strike','br','p','div','span','ul','ol','li','blockquote','a','img','table','tbody','thead','tr','td','th','code','pre','h2','h3'}
+VOID = {'br', 'img'}; DROP = {'script', 'style', 'iframe', 'object', 'embed', 'textarea', 'noscript', 'svg', 'math'}
+SIZES = {'1': 'x-small', '2': 'small', '3': 'medium', '4': 'large', '5': 'x-large', '6': 'xx-large', '7': 'xxx-large'}
+COLOR = r'#[0-9a-fA-F]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(,\s*[\d.]+\s*)?\)'
+def clean_style(st):
+    out = []
+    for d in (st or '').split(';'):
+        if ':' not in d: continue
+        k, v = [x.strip().lower() for x in d.split(':', 1)]
+        if k in ('color', 'background-color') and re.fullmatch(COLOR, v): out.append(f'{k}:{v}')
+        elif k == 'font-size' and re.fullmatch(r'\d{1,2}(\.\d+)?(px|pt|em|rem)|(xx?-small|small|medium|large|x-large|xx-large|xxx-large)', v): out.append(f'{k}:{v}')
+        elif k == 'text-align' and v in ('left', 'center', 'right', 'justify'): out.append(f'{k}:{v}')
+    return ';'.join(out)
+class San(HTMLParser):
+    def __init__(s): super().__init__(convert_charrefs=True); s.o, s.stack, s.skip = [], [], 0
+    def handle_starttag(s, t, a):
+        if t in DROP: s.skip += 1; return
+        d = dict(a)
+        if t == 'font':
+            t = 'span'; st = ''
+            if re.fullmatch(COLOR, (d.get('color') or '').strip()): st += 'color:' + d['color'].strip() + ';'
+            if d.get('size') in SIZES: st += 'font-size:' + SIZES[d['size']]
+            d['style'] = st
+        if s.skip or t not in OKTAGS: return
+        at = ''
+        if t == 'a':
+            if not re.fullmatch(r'https?://[^\s"<>]+', d.get('href') or ''): return
+            at = f' href="{e(d["href"])}" target="_blank" rel="nofollow noopener"'
+        elif t == 'img':
+            if not re.fullmatch(r'https?://[^\s"<>]+', d.get('src') or ''): return
+            at = f' src="{e(d["src"])}" alt="" loading="lazy"'
+        elif t in ('td', 'th'):
+            for k in ('colspan', 'rowspan'):
+                if (d.get(k) or '').isdigit() and int(d[k]) < 20: at += f' {k}="{d[k]}"'
+        st = clean_style(d.get('style', ''))
+        if st and t not in VOID and t != 'a': at += f' style="{st}"'
+        s.o.append(f'<{t}{at}>')
+        if t not in VOID: s.stack.append(t)
+    def handle_endtag(s, t):
+        if t in DROP: s.skip = max(0, s.skip - 1); return
+        t = 'span' if t == 'font' else t
+        if s.skip or t in VOID or t not in s.stack: return
+        while s.stack:
+            x = s.stack.pop(); s.o.append(f'</{x}>')
+            if x == t: break
+    def handle_data(s, d):
+        if not s.skip: s.o.append(e(d))
+def sanitize(h):
+    p = San(); p.feed(h or ''); p.close()
+    return ''.join(p.o) + ''.join(f'</{x}>' for x in reversed(p.stack))
+def clean_body(h):
+    h = sanitize(h)
+    if len(h) > 30000 or (not re.sub(r'<[^>]+>|&nbsp;|\s', '', h) and '<img' not in h): return ''
+    return '<!--h-->' + h
+def render_body(b): return b[8:] if b.startswith('<!--h-->') else bb(b)
+def field_html(label, v): return f'<p><b>{e(label)}:</b> ' + re.sub(r'(https?://[^\s<]+)', r'<a href="\1" target="_blank" rel="nofollow noopener">\1</a>', e(v)) + '</p>'
+EMOJI = '😀😂😍😎😢😡👍👎🔥❤🎉✅'
+EDITOR = """<div class="ed"><div class="etb">
+<button type="button" title="Clear formatting" onclick="cmd('removeFormat')">⌫</button><span class="sep"></span>
+<button type="button" title="Bold" onclick="cmd('bold')"><b>B</b></button><button type="button" title="Italic" onclick="cmd('italic')"><i>I</i></button><button type="button" title="Underline" onclick="cmd('underline')"><u>U</u></button>
+<select title="Font size" onchange="cmd('fontSize',this.value);this.selectedIndex=0"><option value="">Aa</option><option value="2">Small</option><option value="3">Normal</option><option value="5">Large</option><option value="6">Huge</option></select>
+<label class="tbc" title="Text colour">🎨<input type="color" value="#dc2626" onchange="cmd('foreColor',this.value)"></label><span class="sep"></span>
+<button type="button" title="Bullet list" onclick="cmd('insertUnorderedList')">☰</button><button type="button" title="Numbered list" onclick="cmd('insertOrderedList')">1.</button>
+<button type="button" title="Align left" onclick="cmd('justifyLeft')">⇤</button><button type="button" title="Centre" onclick="cmd('justifyCenter')">↔</button><button type="button" title="Align right" onclick="cmd('justifyRight')">⇥</button>
+<select title="Paragraph" onchange="cmd('formatBlock',this.value);this.selectedIndex=0"><option value="">¶</option><option value="p">Paragraph</option><option value="h2">Heading</option><option value="h3">Subheading</option></select><span class="sep"></span>
+<button type="button" title="Insert link" onclick="lnk()">🔗</button><button type="button" title="Insert image (link)" onclick="img()">🖼</button>
+<span class="emw"><button type="button" title="Emoji" onclick="this.nextElementSibling.classList.toggle('open')">🙂</button><span class="emp">__EMO__</span></span>
+<button type="button" title="Quote" onclick="cmd('formatBlock','blockquote')">❝</button><button type="button" title="Table" onclick="tbl()">▦</button>
+<span class="grow"></span><button type="button" title="Undo" onclick="cmd('undo')">↶</button><button type="button" title="Redo" onclick="cmd('redo')">↷</button><button type="button" title="HTML source" onclick="src()">[ ]</button><button type="button" title="Save draft on this device" onclick="sav()">💾</button><button type="button" class="prev" onclick="prv()">🔍 Preview</button></div>
+<div id="ed" class="edit" contenteditable="true">__INIT__</div><textarea id="edsrc" class="edsrc"></textarea><div id="edprev" class="edprev"></div><input type="hidden" name="body" id="bodyf">
+<script>
+var ed=document.getElementById('ed'),sr=document.getElementById('edsrc'),pv=document.getElementById('edprev'),srcm=false,KEY='draft:'+location.pathname;
+try{document.execCommand('styleWithCSS',false,true)}catch(x){}
+function cmd(c,v){if(srcm)return;ed.focus();document.execCommand(c,false,v||null)}
+function lnk(){var u=prompt('Link address (https://...)');if(u)cmd('createLink',u)}
+function img(){var u=prompt('Image link (https://...)');if(u)cmd('insertImage',u)}
+function emo(x){cmd('insertText',x)}
+function tbl(){cmd('insertHTML','<table><tbody><tr><td>&nbsp;</td><td>&nbsp;</td></tr><tr><td>&nbsp;</td><td>&nbsp;</td></tr></tbody></table><p><br></p>')}
+function cur(){return srcm?sr.value:ed.innerHTML}
+function src(){if(!srcm){sr.value=ed.innerHTML;sr.style.display='block';ed.style.display='none'}else{ed.innerHTML=sr.value;sr.style.display='none';ed.style.display='block'}srcm=!srcm}
+function sav(){try{localStorage.setItem(KEY,cur());alert('Draft saved on this device.')}catch(x){}}
+function prv(){if(pv.style.display=='block'){pv.style.display='none';return}
+fetch('/preview',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'body='+encodeURIComponent(cur())}).then(function(r){return r.text()}).then(function(t){pv.innerHTML=t;pv.style.display='block'})}
+try{var dr=localStorage.getItem(KEY);if(dr&&!ed.textContent.trim())ed.innerHTML=dr}catch(x){}
+ed.closest('form').addEventListener('submit',function(){document.getElementById('bodyf').value=cur();try{localStorage.removeItem(KEY)}catch(x){}});
+</script></div>"""
+def editor_html(initial=''):
+    emo = ''.join('<button type="button" onclick="emo(&quot;%s&quot;)">%s</button>' % (x, x) for x in EMOJI)
+    return EDITOR.replace('__EMO__', emo).replace('__INIT__', sanitize(initial if not initial.startswith('<!--h-->') else initial[8:]))
 
 def flat(db, pid=None, d=0):
     for c in db.execute('SELECT * FROM categories WHERE parent_id IS ? ORDER BY pos', (pid,)).fetchall():
@@ -573,6 +664,9 @@ class H(BaseHTTPRequestHandler):
             tok = secrets.token_urlsafe(32)
             db.execute('INSERT INTO sessions VALUES(?,?,?)', (tok, uid, int(time.time()))); db.commit()
             return redir('/', [('Set-Cookie', f'sid={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000')])
+        if path == '/preview' and method == 'POST':
+            if not u: return (403, '', ())
+            return (200, render_body(clean_body(form.get('body', ''))) or '<span class="muted">(nothing to preview)</span>', ())
         if path == '/status' and method == 'POST':
             if u: db.execute('UPDATE users SET status=? WHERE id=?', (form.get('status', '').strip()[:100], u['id'])); db.commit()
             return redir(urlparse(self.headers.get('Referer', '')).path or '/')
@@ -622,19 +716,19 @@ class H(BaseHTTPRequestHandler):
             if not can(u, 'thread') or u['rank'] < c['post_rank']: return page('Forbidden', category(db, u, c['id'], 'You do not have permission to post here.'))
             spec, allowed = FORMS.get(c['name'], []), allowed_prefixes(c, u['rank'])
             if method == 'GET': return page('Post thread', thread_form(c, spec, allowed, {k: v[0] for k, v in qs.items()}))
-            t, b, pre = form.get('title', '').strip(), form.get('body', '').strip(), form.get('prefix', '')
+            t, b, pre = form.get('title', '').strip(), clean_body(form.get('body', '')), form.get('prefix', '')
             pre = '' if not allowed else (pre if pre in allowed else allowed[0])
             lines, err = [], None
             for i, (label, hint, kind) in enumerate(spec):
                 v = form.get(f'f{i}', '').strip()[:300]
                 if not v: err = f'"{label}" is required.'; break
                 if kind == 'proof' and not all(re.fullmatch(r'https?://\S+', x) for x in re.split(r'[\s,]+', v)): err = 'Proofs must be links (https://...) only.'; break
-                lines.append(f'[b]{label}:[/b] {v}')
+                lines.append(field_html(label, v))
             if not err and (not t or (not spec and not b)): err = 'A title and a message are required.'
             if err: return page('Post thread', thread_form(c, spec, allowed, form, err))
-            body = '\n'.join(lines) + ('\n\n' + b if lines and b else b); now = int(time.time())
+            body = '<!--h-->' + ''.join(lines) + (b[8:] if b else ''); now = int(time.time())
             tid = db.execute('INSERT INTO threads(cat_id,user_id,title,prefix,created,last_post) VALUES(?,?,?,?,?,?)', (c['id'], u['id'], t[:120], pre, now, now)).lastrowid
-            db.execute('INSERT INTO posts(thread_id,user_id,body,created) VALUES(?,?,?,?)', (tid, u['id'], body[:10000], now))
+            db.execute('INSERT INTO posts(thread_id,user_id,body,created) VALUES(?,?,?,?)', (tid, u['id'], body[:40000], now))
             db.execute('INSERT OR REPLACE INTO reads VALUES(?,?,?)', (u['id'], tid, now))
             if form.get('watch'): db.execute('INSERT OR REPLACE INTO watches VALUES(?,?)', (u['id'], tid))
             db.commit(); return redir(f'/thread/{tid}')
@@ -666,9 +760,9 @@ class H(BaseHTTPRequestHandler):
             t = db.execute('SELECT * FROM threads WHERE id=?', (m[1],)).fetchone()
             if not t: return notfound
             if not u or not can(u, 'reply') or t['locked']: return redir('/login')
-            b = form.get('body', '').strip(); now = int(time.time())
+            b = clean_body(form.get('body', '')); now = int(time.time())
             if b:
-                db.execute('INSERT INTO posts(thread_id,user_id,body,created) VALUES(?,?,?,?)', (t['id'], u['id'], b[:10000], now))
+                db.execute('INSERT INTO posts(thread_id,user_id,body,created) VALUES(?,?,?,?)', (t['id'], u['id'], b[:40000], now))
                 db.execute('UPDATE threads SET last_post=? WHERE id=?', (now, t['id'])); db.execute('INSERT OR REPLACE INTO reads VALUES(?,?,?)', (u['id'], t['id'], now)); db.commit()
             return redir(f'/thread/{t["id"]}')
         if path == '/settings':
