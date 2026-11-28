@@ -26,8 +26,9 @@ ROLES = [
  ('forum_admin','Forum Administrator',10,'#ef4444','view,reply,thread,submit,moderate,review,ban,logs,manage_users,manage_staff,admin_panel'),
  ('owner','Owner',11,'#dc2626','*'),
 ]
-PREFIXES = ['Important','Pending review','On consideration','Reviewed','Approved','Rejected','Interesting','Closed']
-NOPFX = ('Private organizations', "Radio station 'LifeInvader'")
+CUR = 'For curator of the project'
+PREFIXES = ['Important','Pending review','On consideration','Reviewed','Approved','Rejected','Interesting','Closed', CUR]
+NOPFX = ('Private organizations','Ballas','Families','Vagos','Marabunta','Bloods','LSPD','SAHP','FIB','NG','EMS','Government','DOC')
 STATE = [('LSPD','Los Santos Police Department'),('SAHP','San Andreas Highway Patrol'),('FIB','Federal Investigation Bureau'),('NG','National Guard'),
          ('EMS','Emergency Medical Services'),('Government','Government of San Andreas'),('DOC','Department of Corrections')]
 def F(n, d='', r=1, k=()): return (n, d, r, list(k))
@@ -36,8 +37,8 @@ def _server():
     return [F('Server Rules', '', 6),
      F('Complaints', '', 6, [F('Complaints about administrators and assistants', '', 1, [arc()]), F('Complaints about players', '', 1, [arc()])]),
      F('Applications', '', 6, [F('Application for admins', '', 1, [arc()]), F('Application for leaders', '', 1, [arc()])]),
-     F('State organizations', '', 6, [F(n, d) for n, d in STATE]),
-     F('Ghetto', '', 6, [F(n) for n in ('Ballas', 'Families', 'Vagos', 'Marabunta', 'Bloods')]),
+     F('State organizations', '', 6, [F(n, d, 4) for n, d in STATE]),
+     F('Ghetto', '', 6, [F(n, '', 4) for n in ('Ballas', 'Families', 'Vagos', 'Marabunta', 'Bloods')]),
      F('Private organizations'), F("Radio station 'LifeInvader'"),
      F('Role Play biographies', '', 1, [F('Approved biographies'), F('Rejected biographies')]),
      F('Global events', '', 1, [arc()])]
@@ -54,6 +55,7 @@ def init():
     CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT UNIQUE COLLATE NOCASE,pw TEXT,salt TEXT,nickname TEXT,dob TEXT,email TEXT UNIQUE COLLATE NOCASE,bio TEXT DEFAULT '',avatar TEXT,
       character TEXT,player_id INT,role TEXT DEFAULT 'member',banned INT DEFAULT 0,created INT,last_seen INT);
     CREATE TABLE IF NOT EXISTS reads(user_id INT,thread_id INT,ts INT,PRIMARY KEY(user_id,thread_id));
+    CREATE TABLE IF NOT EXISTS watches(user_id INT,thread_id INT,PRIMARY KEY(user_id,thread_id));
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id INT,created INT);
     CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY,parent_id INT,name TEXT,descr TEXT,icon TEXT,pos INT,post_rank INT DEFAULT 1);
     CREATE TABLE IF NOT EXISTS threads(id INTEGER PRIMARY KEY,cat_id INT,user_id INT,title TEXT,prefix TEXT,created INT,last_post INT,pinned INT DEFAULT 0,locked INT DEFAULT 0,views INT DEFAULT 0);
@@ -144,6 +146,8 @@ LOGO = '<svg viewBox="0 0 40 40" width="34" height="34"><path d="M20 2 36 10v14c
 def layout(u, title, body, q=''):
     nav = [('/','Home'),('/forum','Forum'),('/members','Members')]
     if u and can(u, 'admin_panel'): nav.append(('/admin/forums', '⚙️ Manage forums'))
+    if u and can(u, 'manage_roles'): nav.append(('/admin/roles', '👑 Roles'))
+    if u and can(u, 'manage_users'): nav.append(('/admin/users', '👤 Users'))
     links = ''.join(f'<a href="{h}">{t}</a>' for h, t in nav)
     if u:
         right = f'<a class="usr" href="/profile/{u["id"]}">{avatar(u["username"],u["id"],26)} {e(u["username"])}</a><a href="/settings">Settings</a><a href="/logout">Logout</a>'
@@ -233,7 +237,7 @@ def forum_index_old(db):
     return out
 
 def category_old(db, u, cid, msg=''):
-    c = db.execute('SELECT * FROM categories WHERE id=? AND parent_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM categories k WHERE k.parent_id=categories.id)', (cid,)).fetchone()
+    c = db.execute('SELECT * FROM categories WHERE id=? AND parent_id IS NOT NULL', (cid,)).fetchone()
     if not c: return None
     ts = db.execute('''SELECT t.*,u.username,u.id uid,(SELECT COUNT(*)-1 FROM posts p WHERE p.thread_id=t.id) rc FROM threads t JOIN users u ON u.id=t.user_id
       WHERE cat_id=? ORDER BY pinned DESC,last_post DESC LIMIT 100''', (cid,)).fetchall()
@@ -258,11 +262,11 @@ def thread(db, u, tid, msg=''):
     posts = db.execute('''SELECT p.*,u.username,u.nickname,u.role,u.last_seen,u.created ucr,(SELECT COUNT(*) FROM posts x WHERE x.user_id=u.id) msgs,r.name rname,r.color rcolor FROM posts p JOIN users u ON u.id=p.user_id
       JOIN roles r ON r.key=u.role WHERE thread_id=? ORDER BY p.id''', (tid,)).fetchall()
     ph = ''.join(f'''<div class="post"><div class="side">{card({"username":p["username"],"nickname":p["nickname"],"id":p["user_id"],"last_seen":p["last_seen"],"role":p["role"],"rname":p["rname"],"color":p["rcolor"],"created":p["ucr"]},p["msgs"])}<small>{e(p["nickname"] or "")}</small></div>
-<div class="content"><div class="muted">{fmt(p["created"])}</div><div class="text">{e(p["body"]).replace(chr(10),"<br>")}</div></div></div>''' for p in posts)
+<div class="content"><div class="muted">{fmt(p["created"])}</div><div class="text">{bb(p["body"])}</div></div></div>''' for p in posts)
     reply = ('<div class="muted panel">This thread is locked.</div>' if t['locked'] else
       f'<form method="post" action="/thread/{tid}/reply" class="panel form"><label>Reply</label><textarea name="body" rows="5" required></textarea><button class="btn">Post reply</button></form>'
       if u and can(u,'reply') else '<div class="panel muted"><a href="/login">Log in</a> to reply.</div>')
-    return f'<div class="crumb"><a href="/forum">Forum</a> › <a href="/category/{t["cid"]}">{e(t["cname"])}</a></div><h1>{pfx(t["prefix"])} {e(t["title"])}</h1>{flash(msg)}{modbar(u,t)}{ph}{reply}'
+    return f'<div class="crumb"><a href="/forum">Forum</a> › <a href="/category/{t["cid"]}">{e(t["cname"])}</a></div><h1>{pfx(t["prefix"])} {e(t["title"])}</h1>{flash(msg)}{modbar(u,t,db)}{ph}{reply}'
 
 EYE = '<button type="button" class="eye" title="Show / hide password" onclick="var i=this.previousElementSibling;i.type=i.type==\'password\'?\'text\':\'password\'">👁</button>'
 def auth_page(kind, msg='', f={}):
@@ -341,10 +345,12 @@ def settings_page(u, msg='', ok=False):
 <img id="prev" style="display:none;width:96px;height:96px;border-radius:50%;object-fit:cover"><input type="hidden" name="avatar" id="avatar">
 <label>Nickname</label><input name="nickname" maxlength="24" value="{e(u["nickname"] or "")}"><label>Bio (max 500 characters)</label><textarea name="bio" rows="6" maxlength="500">{e(u["bio"])}</textarea><button class="btn">Save changes</button></form>{SETTINGS_JS}"""
 
-def modbar(u, t):
+def modbar(u, t, db):
     if not can(u, 'moderate'): return ''
-    opts = ''.join(f'<option{" selected" if t["prefix"]==p else ""}>{p}</option>' for p in [''] + PREFIXES)
-    return f'<form method="post" action="/thread/{t["id"]}/mod" class="panel arow"><b>Staff:</b><select name="prefix">{opts}</select><button class="btn" name="act" value="prefix">Set status</button><button class="btn" name="act" value="pin">{"Unpin" if t["pinned"] else "Pin"}</button><button class="btn" name="act" value="lock">{"Unlock" if t["locked"] else "Lock"}</button></form>'
+    opts = ''.join(f'<option value="{p}"{" selected" if t["prefix"]==p else ""}>{p or "(No prefix)"}</option>' for p in PREFIXES + [''])
+    arc = db.execute("SELECT 1 FROM categories WHERE parent_id=? AND name='Archive'", (t['cat_id'],)).fetchone()
+    ab = '<button class="btn" name="act" value="archive">📦 Move to Archive</button>' if arc else ''
+    return f'<form method="post" action="/thread/{t["id"]}/mod" class="panel arow"><b>Staff:</b><select name="prefix">{opts}</select><button class="btn" name="act" value="prefix">Set status</button><button class="btn" name="act" value="pin">{"Unpin" if t["pinned"] else "Pin"}</button><button class="btn" name="act" value="lock">{"Unlock" if t["locked"] else "Lock"}</button>{ab}</form>'
 def trow(db, u, t):
     dot = '<i class="udot"></i>' if u and (t['rts'] is None or t['rts'] < t['last_post']) else ''
     new = time.time() - t['created'] < 86400
@@ -378,12 +384,88 @@ def category(db, u, cid, msg='', qs=None):
     flt = f'<details class="filters"><summary>Filters ▾</summary><div><a href="/category/{cid}">All</a>' + ''.join(f'<a href="/category/{cid}?prefix={p.replace(" ", "+")}">{p}</a>' for p in PREFIXES) + '</div></details>'
     quick = ''
     if canpost:
-        sel = '' if c['name'] in NOPFX else '<select name="prefix">' + ''.join(f'<option>{x}</option>' for x in (PREFIXES if u['rank'] >= 6 else ['Pending review', 'Interesting'])) + '</select>'
+        ap = allowed_prefixes(c, u['rank']); sel = '<select name="prefix">' + ''.join(f'<option value="{x}">{x or "(No prefix)"}</option>' for x in ap) + '</select>' if ap else ''
         quick = f'<form action="/category/{cid}/new" class="quick">{avatar(u["username"],u["id"],36)}<div class="qbox">{sel}<input name="title" placeholder="Thread title" maxlength="120"></div></form>'
     head = '<div class="thead"><span class="tl">Title</span><span>Replies</span><span>Views</span><span class="tr">Latest</span></div>'
     rows = ''.join(trow(db, u, t) for t in ts) or '<div class="row muted">No threads here yet.</div>'
     nop = '' if canpost else '<div class="noperm">YOU HAVE INSUFFICIENT PRIVILEGES TO POST THREADS HERE.</div>'
     return f'{out}{tool}<section class="group tlist">{flt}{quick}{head}{rows}</section>{nop}'
+
+PERMS = {'view':'View forum','reply':'Reply to threads','thread':'Create threads','submit':'Submit complaints / applications','org_manage':'Manage own organization','moderate':'Moderate threads (status, pin, lock, archive)','review':'Review complaints & applications','ban':'Warn & ban users','logs':'View admin logs','manage_users':'Manage users & assign roles','manage_staff':'Promote / demote staff','manage_roles':'Create & edit roles','admin_panel':'Manage forums / admin dashboard'}
+PID = ('Your ID', 'In-game ID', 'text'); PN = ("Player's nickname", 'Enter your game nickname (for example: Crazy_Moore)', 'text'); PROOF = ('Proofs', '[LINK ONLY] [MULTIPLE POSSIBLE]', 'proof')
+FORMS = {'Complaints about administrators and assistants': [PID, PN, ("Administrator's nickname", "Specify the administrator's nickname (for example: Crazy_Moore)", 'text'), ('Date', 'Enter the date', 'date'), ('Time', 'Specify the time', 'text'), PROOF],
+         'Complaints about players': [PID, PN, ('Suspect ID', 'Enter the suspect ID', 'text'), ('Date of violation', '', 'date'), ('Time of violation', 'Specify exact time of violation', 'text'), PROOF]}
+FORM_JS = "<script>function wrap(a,b){var t=document.getElementById('body'),s=t.selectionStart,e=t.selectionEnd;t.value=t.value.slice(0,s)+a+t.value.slice(s,e)+b+t.value.slice(e);t.focus()}function addlink(){var u=prompt('Paste the link (https://...)');if(u)wrap(u,'')}</script>"
+def allowed_prefixes(c, rank):
+    if c['name'] in NOPFX: return []
+    adm = c['name'].startswith('Complaints about admin')
+    if rank >= 6: return [p for p in PREFIXES if p != CUR or adm] + ['']
+    return ['Pending review'] + ([CUR] if adm else []) + ['']
+def bb(t):
+    t = e(t)
+    t = re.sub(r'(https?://[^\s<]+)', r'<a href="\1" target="_blank" rel="nofollow noopener">\1</a>', t)
+    t = re.sub(r'\[b\](.*?)\[/b\]', r'<b>\1</b>', t, flags=re.S); t = re.sub(r'\[i\](.*?)\[/i\]', r'<i>\1</i>', t, flags=re.S)
+    return re.sub(r'\[quote\](.*?)\[/quote\]', r'<blockquote>\1</blockquote>', t, flags=re.S).replace('\n', '<br>')
+def thread_form(c, spec, allowed, f, msg=''):
+    cur = f.get('prefix') or (allowed[0] if allowed else '')
+    sel = '<select name="prefix">' + ''.join(f'<option value="{x}"{" selected" if x == cur else ""}>{x or "(No prefix)"}</option>' for x in allowed) + '</select>' if allowed else ''
+    rows = ''.join(f"""<div class="frm"><div class="fl"><b>{e(l)}:</b><small>Required</small></div><div class="fi"><input name="f{i}" type="{'date' if k == 'date' else 'text'}" required value="{e(f.get(f'f{i}', ''))}">{f'<div class="hint">{e(h)}</div>' if h else ''}</div></div>""" for i, (l, h, k) in enumerate(spec))
+    return f"""<div class="crumb"><a href="/forum">Forums</a> › <a href="/category/{c["id"]}">{e(c["name"])}</a></div><div class="ptitle"><h1>Post thread</h1></div>{flash(msg)}
+<form method="post" class="group nform"><div class="titlerow">{sel}<input name="title" placeholder="Thread title" required maxlength="120" value="{e(f.get("title", ""))}"></div>
+<div class="ed"><div class="etb"><button type="button" onclick="wrap('[b]','[/b]')"><b>B</b></button><button type="button" onclick="wrap('[i]','[/i]')"><i>I</i></button><button type="button" onclick="addlink()">🔗</button><button type="button" onclick="wrap('[quote]','[/quote]')">❝</button></div>
+<textarea name="body" id="body" rows="8">{e(f.get("body", ""))}</textarea></div>{rows}
+<div class="frm"><div class="fl">Options:</div><div class="fi"><label class="chk"><input type="checkbox" name="watch" value="1" checked> Watch this thread…</label><label class="chk sub"><input type="checkbox" disabled> and receive email notifications <span class="muted">(coming soon)</span></label></div></div>
+<div class="fbar"><button class="postbtn">✎ POST THREAD</button></div></form>{FORM_JS}"""
+def roles_post(db, u, key, form):
+    owner = u['perms'] == '*'
+    r = db.execute('SELECT * FROM roles WHERE key=?', (key,)).fetchone() if key != 'new' else None
+    if key != 'new' and not r: return 'Role not found.', False
+    if r and not owner and r['rank'] >= u['rank']: return 'You cannot change a role at or above your own rank.', False
+    if form.get('act') == 'delete':
+        if not r or r['key'] in ('owner', 'guest', 'member'): return 'Built-in roles cannot be deleted.', False
+        db.execute("UPDATE users SET role='member' WHERE role=?", (key,)); db.execute('DELETE FROM roles WHERE key=?', (key,)); db.commit(); return 'Role deleted. Its members are now Player.', True
+    name, color = form.get('name', '').strip()[:30], form.get('color', '')
+    try: rank = int(form.get('rank', '1'))
+    except ValueError: rank = -1
+    if not name or not re.fullmatch(r'#[0-9a-fA-F]{6}', color) or not 0 <= rank <= 998: return 'Enter a name, a colour and a rank (0-998).', False
+    if not owner and rank >= u['rank']: return 'The rank must be lower than your own.', False
+    perms = ','.join(k for k in form['_all'].get('perm', []) if k in PERMS)
+    if r and r['key'] == 'owner': db.execute('UPDATE roles SET name=?,color=? WHERE key=?', (name, color, key))
+    elif r: db.execute('UPDATE roles SET name=?,color=?,rank=?,perms=? WHERE key=?', (name, color, rank, perms, key))
+    else: db.execute('INSERT INTO roles VALUES(?,?,?,?,?)', (re.sub(r'[^a-z0-9]+', '_', name.lower()).strip('_')[:20] + '_' + secrets.token_hex(2), name, rank, color, perms))
+    db.commit(); return 'Role saved.', True
+def roles_admin(db, u, key=None, msg='', ok=False):
+    if key is not None:
+        r = None if key == 'new' else db.execute('SELECT * FROM roles WHERE key=?', (key,)).fetchone()
+        if key != 'new' and not r: return None
+        cur = (r['perms'] if r else 'view,reply,thread,submit').split(',')
+        lock = ' disabled' if r and r['key'] == 'owner' else ''
+        checks = ''.join(f'<label class="chk"><input type="checkbox" name="perm" value="{k}"{" checked" if "*" in cur or k in cur else ""}{lock}> {v}</label>' for k, v in PERMS.items())
+        dele = '<button class="btn red" name="act" value="delete" onclick="return confirm(\'Delete this role?\')">Delete role</button>' if r and r['key'] not in ('owner', 'guest', 'member') else ''
+        return f"""<h1>{"Edit role" if r else "Create role"}</h1><form method="post" action="/admin/roles/{key}" class="panel"><div class="arow"><label>Name<br><input name="name" required maxlength="30" value="{e(r['name'] if r else '')}"></label>
+<label>Colour<br><input type="color" name="color" class="colorin" value="{r['color'] if r else '#3b82f6'}"></label><label>Rank (higher = more senior)<br><input name="rank" type="number" min="0" max="998" value="{r['rank'] if r else 1}" style="width:110px"></label></div>
+<h3>Permissions</h3><div class="perms">{checks}</div><button class="btn">Save role</button> <a class="btn ghost" href="/admin/roles">Cancel</a> {dele}</form>"""
+    rows = ''.join(f"""<div class="row"><span class="dot" style="background:{r["color"]}"></span><div class="grow">{badge(r["name"], r["color"])}<div class="muted">Rank {r["rank"]} • {"all permissions" if r["perms"] == "*" else str(len([x for x in r["perms"].split(",") if x])) + " permissions"} • {r["n"]} members</div></div><a class="btn" href="/admin/roles/{r["key"]}">Edit</a></div>"""
+        for r in db.execute('SELECT r.*,(SELECT COUNT(*) FROM users x WHERE x.role=r.key) n FROM roles r ORDER BY rank DESC'))
+    return f'<div class="bar"><h1>👑 Roles</h1><span><a class="btn ghost" href="/admin/users">Assign roles to members →</a> <a class="btn" href="/admin/roles/new">+ Create role</a></span></div>{flash(msg, "ok" if ok else "err")}<div class="panel">{rows}</div>'
+def users_post(db, u, form):
+    owner = u['perms'] == '*'
+    m = db.execute('SELECT u.*,r.rank rk FROM users u JOIN roles r ON r.key=u.role WHERE u.id=?', (form.get('id', '0'),)).fetchone()
+    if not m or m['id'] == u['id'] or not (owner or m['rk'] < u['rank']): return 'Not allowed.', False
+    if form.get('act') == 'role':
+        r = db.execute('SELECT * FROM roles WHERE key=?', (form.get('role', ''),)).fetchone()
+        if not r or r['key'] == 'guest' or (not owner and r['rank'] >= u['rank']): return 'Not allowed.', False
+        db.execute('UPDATE users SET role=? WHERE id=?', (r['key'], m['id'])); db.commit(); return f'{m["username"]} is now {r["name"]}.', True
+    if form.get('act') == 'ban':
+        db.execute('UPDATE users SET banned=1-banned WHERE id=?', (m['id'],)); db.execute('DELETE FROM sessions WHERE user_id=?', (m['id'],)); db.commit(); return 'Updated.', True
+    return '', False
+def users_admin(db, u, q='', msg='', ok=False):
+    owner = u['perms'] == '*'; roles = db.execute("SELECT * FROM roles WHERE key!='guest' ORDER BY rank DESC").fetchall(); rows = ''
+    for m in db.execute('SELECT u.*,r.rank rk FROM users u JOIN roles r ON r.key=u.role WHERE u.username LIKE ? OR u.nickname LIKE ? OR u.email LIKE ? ORDER BY r.rank DESC,u.id LIMIT 100', (f'%{q}%',) * 3):
+        opts = ''.join(f'<option value="{x["key"]}"{" selected" if x["key"] == m["role"] else ""}>{e(x["name"])}</option>' for x in roles if owner or x['rank'] < u['rank'] or x['key'] == m['role'])
+        ctl = f'<select name="role">{opts}</select><button class="btn" name="act" value="role">Save role</button><button class="btn red" name="act" value="ban">{"Unban" if m["banned"] else "Ban"}</button>' if (owner or m['rk'] < u['rank']) and m['id'] != u['id'] else '<span class="muted">—</span>'
+        rows += f'<form method="post" class="row"><input type="hidden" name="id" value="{m["id"]}">{avatar(m["username"], m["id"], 36)}<div class="grow"><b>{e(m["username"])}</b>{" 🚫" if m["banned"] else ""}<div class="muted">{e(m["nickname"] or "")} • {e(m["email"])}</div></div>{ctl}</form>'
+    return f'<h1>👤 Users</h1>{flash(msg, "ok" if ok else "err")}<form class="arow"><input name="q" placeholder="Search username, nickname or email" value="{e(q)}" style="min-width:280px"><button class="btn">Search</button></form><div class="panel">{rows}</div>'
 
 def flat(db, pid=None, d=0):
     for c in db.execute('SELECT * FROM categories WHERE parent_id IS ? ORDER BY pos', (pid,)).fetchall():
@@ -422,7 +504,7 @@ class H(BaseHTTPRequestHandler):
             origin = self.headers.get('Origin')
             if origin and urlparse(origin).netloc != self.headers.get('Host'): return self.send(403, 'Forbidden')
             n = min(int(self.headers.get('Content-Length', 0)), 400000)
-            form = {k: v[0] for k, v in parse_qs(self.rfile.read(n).decode()).items()}
+            raw = parse_qs(self.rfile.read(n).decode()); form = {k: v[0] for k, v in raw.items()}; form['_all'] = raw
         db = conn()
         try:
             ck = SimpleCookie(self.headers.get('Cookie', '')); sid = ck['sid'].value if 'sid' in ck else ''
@@ -479,6 +561,17 @@ class H(BaseHTTPRequestHandler):
             tok = secrets.token_urlsafe(32)
             db.execute('INSERT INTO sessions VALUES(?,?,?)', (tok, uid, int(time.time()))); db.commit()
             return redir('/', [('Set-Cookie', f'sid={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000')])
+        if path == '/admin/roles' or path.startswith('/admin/roles/'):
+            if not can(u, 'manage_roles'): return (403, layout(u, 'Forbidden', '<h1>403</h1><p>You do not have permission.</p>'), ())
+            key = path[13:] if path != '/admin/roles' else None
+            if method == 'POST' and key:
+                msg, ok = roles_post(db, u, key, form); return page('Roles', roles_admin(db, u, None, msg, ok))
+            body = roles_admin(db, u, key) if re.fullmatch(r'[a-z0-9_]+', key or 'x') else None
+            return page('Roles', body) if body else notfound
+        if path == '/admin/users':
+            if not can(u, 'manage_users'): return (403, layout(u, 'Forbidden', '<h1>403</h1><p>You do not have permission.</p>'), ())
+            msg, ok = users_post(db, u, form) if method == 'POST' else ('', False)
+            return page('Users', users_admin(db, u, qs.get('q', [''])[0], msg, ok))
         if path == '/admin/forums':
             if not can(u, 'admin_panel'): return (403, layout(u, 'Forbidden', '<h1>403</h1><p>You do not have permission.</p>'), ())
             if method == 'GET': return page('Manage forums', forums_admin(db))
@@ -499,18 +592,28 @@ class H(BaseHTTPRequestHandler):
         if m: r = category(db, u, int(m[1]), '', {k: v[0] for k, v in qs.items()}); return page('Category', r) if r else notfound
         m = re.fullmatch(r'/category/(\d+)/new', path)
         if m:
-            c = db.execute('SELECT * FROM categories WHERE id=? AND parent_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM categories k WHERE k.parent_id=categories.id)', (m[1],)).fetchone()
+            c = db.execute('SELECT * FROM categories WHERE id=? AND parent_id IS NOT NULL', (m[1],)).fetchone()
             if not c: return notfound
             if not u: return redir('/login')
             if not can(u, 'thread') or u['rank'] < c['post_rank']: return page('Forbidden', category(db, u, c['id'], 'You do not have permission to post here.'))
-            if method == 'GET': return page('New thread', new_thread_form(c, '', {k: v[0] for k, v in qs.items()}, staff=u['rank'] >= 6))
-            t, b = form.get('title', '').strip(), form.get('body', '').strip()
-            if not t or not b or form.get('prefix', '') not in PREFIXES + ['']: return page('New thread', new_thread_form(c, 'All fields are required.', form, staff=u['rank'] >= 6))
-            now = int(time.time()); pre = form.get('prefix', '')
-            if u['rank'] < 6 and pre not in ('', 'Pending review', 'Interesting'): pre = 'Pending review'
+            spec, allowed = FORMS.get(c['name'], []), allowed_prefixes(c, u['rank'])
+            if method == 'GET': return page('Post thread', thread_form(c, spec, allowed, {k: v[0] for k, v in qs.items()}))
+            t, b, pre = form.get('title', '').strip(), form.get('body', '').strip(), form.get('prefix', '')
+            pre = '' if not allowed else (pre if pre in allowed else allowed[0])
+            lines, err = [], None
+            for i, (label, hint, kind) in enumerate(spec):
+                v = form.get(f'f{i}', '').strip()[:300]
+                if not v: err = f'"{label}" is required.'; break
+                if kind == 'proof' and not all(re.fullmatch(r'https?://\S+', x) for x in re.split(r'[\s,]+', v)): err = 'Proofs must be links (https://...) only.'; break
+                lines.append(f'[b]{label}:[/b] {v}')
+            if not err and (not t or (not spec and not b)): err = 'A title and a message are required.'
+            if err: return page('Post thread', thread_form(c, spec, allowed, form, err))
+            body = '\n'.join(lines) + ('\n\n' + b if lines and b else b); now = int(time.time())
             tid = db.execute('INSERT INTO threads(cat_id,user_id,title,prefix,created,last_post) VALUES(?,?,?,?,?,?)', (c['id'], u['id'], t[:120], pre, now, now)).lastrowid
-            db.execute('INSERT INTO posts(thread_id,user_id,body,created) VALUES(?,?,?,?)', (tid, u['id'], b[:10000], now)); db.execute('INSERT OR REPLACE INTO reads VALUES(?,?,?)', (u['id'], tid, now)); db.commit()
-            return redir(f'/thread/{tid}')
+            db.execute('INSERT INTO posts(thread_id,user_id,body,created) VALUES(?,?,?,?)', (tid, u['id'], body[:10000], now))
+            db.execute('INSERT OR REPLACE INTO reads VALUES(?,?,?)', (u['id'], tid, now))
+            if form.get('watch'): db.execute('INSERT OR REPLACE INTO watches VALUES(?,?)', (u['id'], tid))
+            db.commit(); return redir(f'/thread/{tid}')
         m = re.fullmatch(r'/thread/(\d+)', path)
         if m:
             db.execute('UPDATE threads SET views=views+1 WHERE id=?', (m[1],))
@@ -529,6 +632,10 @@ class H(BaseHTTPRequestHandler):
             if act == 'pin': db.execute('UPDATE threads SET pinned=1-pinned WHERE id=?', (m[1],))
             elif act == 'lock': db.execute('UPDATE threads SET locked=1-locked WHERE id=?', (m[1],))
             elif act == 'prefix' and form.get('prefix', '') in PREFIXES + ['']: db.execute('UPDATE threads SET prefix=? WHERE id=?', (form['prefix'], m[1]))
+            elif act == 'archive':
+                tt = db.execute('SELECT cat_id FROM threads WHERE id=?', (m[1],)).fetchone()
+                a = db.execute("SELECT id FROM categories WHERE parent_id=? AND name='Archive'", (tt['cat_id'],)).fetchone() if tt else None
+                if a: db.execute('UPDATE threads SET cat_id=? WHERE id=?', (a['id'], m[1]))
             db.commit(); return redir(f'/thread/{m[1]}')
         m = re.fullmatch(r'/thread/(\d+)/reply', path)
         if m and method == 'POST':
