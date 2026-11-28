@@ -104,3 +104,14 @@ blockquote{border-left:3px solid var(--blue);margin:8px 0;padding:4px 12px;backg
 .pf-for-curator-of-the-project{background:#dc2626}.dot{width:14px;height:14px;border-radius:50%;display:inline-block;flex:none}
 .perms{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:2px 16px;margin:8px 0 16px}.colorin{width:64px;height:40px;padding:2px;cursor:pointer}.arow label{font-size:12px;color:var(--muted)}
 @media(max-width:700px){.frm{flex-direction:column}.fl{width:auto;text-align:left;border-right:0}.fbar{padding-left:16px}}
+/* ===== header, account menu, profile card (reference look) ===== */
+.nav{height:auto;min-height:60px;padding-top:8px;padding-bottom:8px}.right{margin-left:8px}
+.acct{position:relative}.acct summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;padding:5px 10px;border-radius:8px;color:#4b5160;font-weight:500}.acct summary::-webkit-details-marker{display:none}.acct summary:hover,.acct[open] summary{background:var(--panel2)}
+.menu{position:absolute;right:0;top:calc(100% + 8px);width:min(370px,92vw);background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 14px 36px rgba(16,24,40,.2);z-index:30;padding-bottom:12px;color:var(--text)}
+.mtab{padding:10px 16px 0;font-weight:600;color:#4c3f9e;border-bottom:1px solid var(--line);background:#fff}.mtab::after{content:"";display:block;width:92px;border-bottom:3px solid #5b3fb5;margin-top:8px;margin-bottom:-1px}
+.mhead{display:flex;gap:14px;padding:14px 16px;background:#f7f8fb;border-bottom:1px solid var(--line)}.mhead b{font-size:18px}.mhead dl{display:grid;grid-template-columns:auto 1fr;gap:2px 22px;margin:6px 0 0;font-size:13px;color:var(--muted)}.mhead dd{margin:0;text-align:right;color:#374151}
+.mlinks{display:grid;grid-template-columns:1fr 1fr;padding:6px 8px;border-bottom:1px solid var(--line)}.mlinks a{padding:8px;color:#1f2430;font-size:14px;border-radius:6px}.mlinks a:hover{background:#f3f4f8;text-decoration:none}
+.mgrp{padding:10px 16px 0;color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.5px}
+.mstatus{padding:12px 14px 0}.mstatus input{width:100%;background:#f7f8fb}
+.rbar{color:#fff!important;border:1px solid transparent;border-radius:4px;padding:3px 6px;font-weight:700;line-height:1.25}.rtitle{color:#111827;text-align:center;font-weight:500}
+.online{display:flex;align-items:center;justify-content:center;width:22px;height:22px}.online::after{content:"";width:8px;height:8px;border-radius:50%;background:#fff}.online.off{background:#dc2626}

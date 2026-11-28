@@ -52,7 +52,7 @@ def init():
     c = conn()
     c.executescript('''
     CREATE TABLE IF NOT EXISTS roles(key TEXT PRIMARY KEY,name TEXT,rank INT,color TEXT,perms TEXT);
-    CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT UNIQUE COLLATE NOCASE,pw TEXT,salt TEXT,nickname TEXT,dob TEXT,email TEXT UNIQUE COLLATE NOCASE,bio TEXT DEFAULT '',avatar TEXT,
+    CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT UNIQUE COLLATE NOCASE,pw TEXT,salt TEXT,nickname TEXT,dob TEXT,status TEXT,email TEXT UNIQUE COLLATE NOCASE,bio TEXT DEFAULT '',avatar TEXT,
       character TEXT,player_id INT,role TEXT DEFAULT 'member',banned INT DEFAULT 0,created INT,last_seen INT);
     CREATE TABLE IF NOT EXISTS reads(user_id INT,thread_id INT,ts INT,PRIMARY KEY(user_id,thread_id));
     CREATE TABLE IF NOT EXISTS watches(user_id INT,thread_id INT,PRIMARY KEY(user_id,thread_id));
@@ -62,7 +62,7 @@ def init():
     CREATE TABLE IF NOT EXISTS posts(id INTEGER PRIMARY KEY,thread_id INT,user_id INT,body TEXT,created INT);''')
     try: c.execute('ALTER TABLE threads ADD COLUMN views INT DEFAULT 0')
     except sqlite3.OperationalError: pass
-    for col in ('nickname TEXT', 'dob TEXT'):
+    for col in ('nickname TEXT', 'dob TEXT', 'status TEXT'):
         try: c.execute('ALTER TABLE users ADD COLUMN ' + col)
         except sqlite3.OperationalError: pass
     if not c.execute('SELECT 1 FROM roles').fetchone():
@@ -145,12 +145,9 @@ LOGO = '<svg viewBox="0 0 40 40" width="34" height="34"><path d="M20 2 36 10v14c
 
 def layout(u, title, body, q=''):
     nav = [('/','Home'),('/forum','Forum'),('/members','Members')]
-    if u and can(u, 'admin_panel'): nav.append(('/admin/forums', '⚙️ Manage forums'))
-    if u and can(u, 'manage_roles'): nav.append(('/admin/roles', '👑 Roles'))
-    if u and can(u, 'manage_users'): nav.append(('/admin/users', '👤 Users'))
     links = ''.join(f'<a href="{h}">{t}</a>' for h, t in nav)
     if u:
-        right = f'<a class="usr" href="/profile/{u["id"]}">{avatar(u["username"],u["id"],26)} {e(u["username"])}</a><a href="/settings">Settings</a><a href="/logout">Logout</a>'
+        right = acct_menu(u)
     else:
         right = '<a href="/login">Log in</a><a class="btn" href="/register">Register</a>'
     return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -318,9 +315,9 @@ ICONS = {'guest':'👤','member':'👥','verified':'✔️','org_member':'🏢',
          'administrator':'⚔️','senior_admin':'⚔️','chief_admin':'👑','forum_admin':'🔧','owner':'💎'}
 def card(m, msgs):
     nick = (m['nickname'] if 'nickname' in m.keys() else '') or m['username']
-    dot = '<i class="online"></i>' if m['last_seen'] and m['last_seen'] > time.time()-300 else ''
-    return f"""<div class="pcard"><div class="avwrap">{avatar(m["username"],m["id"],104)}{dot}</div><a class="pname" href="/profile/{m["id"]}">{e(nick)}</a>
-<div class="rtitle">{e(m["rname"])}</div><div class="ricon" style="background:{m["color"]}">{ICONS.get(m["role"],"⭐")}</div><div class="rbar">{e(m["rname"])}</div>
+    dot = '<i class="online%s"></i>' % ('' if m['last_seen'] and m['last_seen'] > time.time()-300 else ' off')
+    return f"""<div class="pcard"><div class="avwrap">{avatar(m["username"],m["id"],104)}{dot}</div><a class="pname" style="color:{m["color"]}" href="/profile/{m["id"]}">{e(nick)}</a>
+<div class="rtitle">{e(m["rname"])}</div><div class="rbar" style="background:{m["color"]};border-color:{m["color"]}">{e(m["rname"])}</div>
 <dl><dt>Joined:</dt><dd>{time.strftime("%b %d, %Y", time.localtime(m["created"]))}</dd><dt>Messages:</dt><dd>{msgs}</dd></dl></div>"""
 
 def profile(db, uid, viewer=None):
@@ -331,7 +328,7 @@ def profile(db, uid, viewer=None):
     bio = e(m['bio']).replace(chr(10), '<br>') or '<span class="muted">This user has not written a bio yet.</span>'
     ban = '<p style="color:#ef4444"><b>BANNED</b></p>' if m['banned'] else ''
     return f"""<div class="profile">{card(m, n)}<div class="panel grow"><h2>{e(m["username"])}</h2>{ban}
-<p>🎭 Character: <b>{e(m["character"])}</b> &nbsp; 🆔 Player ID: <b>{m["player_id"]}</b></p><h3>About</h3><p>{bio}</p>{edit}</div></div>"""
+<p>🎭 Nickname: <b>{e(m["nickname"] or m["username"])}</b></p><p class="muted">{e(m["status"] or "")}</p><h3>About</h3><p>{bio}</p>{edit}</div></div>"""
 
 SETTINGS_JS = """<script>
 document.getElementById('pic').onchange=function(){var f=this.files[0];if(!f)return;var r=new FileReader();r.onload=function(){var i=new Image();i.onload=function(){
@@ -467,6 +464,21 @@ def users_admin(db, u, q='', msg='', ok=False):
         rows += f'<form method="post" class="row"><input type="hidden" name="id" value="{m["id"]}">{avatar(m["username"], m["id"], 36)}<div class="grow"><b>{e(m["username"])}</b>{" 🚫" if m["banned"] else ""}<div class="muted">{e(m["nickname"] or "")} • {e(m["email"])}</div></div>{ctl}</form>'
     return f'<h1>👤 Users</h1>{flash(msg, "ok" if ok else "err")}<form class="arow"><input name="q" placeholder="Search username, nickname or email" value="{e(q)}" style="min-width:280px"><button class="btn">Search</button></form><div class="panel">{rows}</div>'
 
+def acct_menu(u):
+    nick = u['nickname'] or u['username']; adm = ''
+    items = [(h, t) for h, t, perm in (('/admin/forums', 'Manage forums', 'admin_panel'), ('/admin/roles', 'Roles', 'manage_roles'), ('/admin/users', 'Users', 'manage_users')) if can(u, perm)]
+    if items: adm = '<div class="mgrp">Administration</div><div class="mlinks">' + ''.join(f'<a href="{h}">{t}</a>' for h, t in items) + '</div>'
+    return f"""<details class="acct"><summary>{avatar(u["username"], u["id"], 30)}<span>{e(nick)}</span></summary><div class="menu"><div class="mtab">Your account</div>
+<div class="mhead">{avatar(u["username"], u["id"], 64)}<div><b style="color:{u["rcolor"]}">{e(nick)}</b><div>{e(u["rname"])}</div><dl><dt>Messages:</dt><dd>{u["msgs"]}</dd><dt>Joined:</dt><dd>{time.strftime("%b %d, %Y", time.localtime(u["created"]))}</dd></dl></div></div>
+<div class="mlinks"><a href="/profile/{u["id"]}">Your profile</a><a href="/settings">Account details</a><a href="/settings/password">Password and security</a></div>{adm}
+<div class="mlinks"><a href="/logout">Log out</a></div><form method="post" action="/status" class="mstatus"><input name="status" placeholder="Update your status…" maxlength="100" value="{e(u["status"] or "")}"></form></div></details>
+<script>document.addEventListener('click',function(x){{if(!x.target.closest('details.acct'))document.querySelectorAll('details.acct').forEach(function(d){{d.open=false}})}})</script>"""
+def pw_page(msg='', ok=False):
+    eye = EYE
+    return f"""<div class="authbox panel"><h1>Password and security</h1>{flash(msg, 'ok' if ok else 'err')}<form method="post" class="form"><label>Current password</label><div class="pw"><input name="old" type="password" required>{eye}</div>
+<label>New password (min. 8 characters)</label><div class="pw"><input name="new" type="password" required minlength="8">{eye}</div><label>Repeat new password</label><div class="pw"><input name="new2" type="password" required>{eye}</div>
+<button class="btn">Change password</button></form><p class="muted">Changing your password logs you out on all other devices.</p></div>"""
+
 def flat(db, pid=None, d=0):
     for c in db.execute('SELECT * FROM categories WHERE parent_id IS ? ORDER BY pos', (pid,)).fetchall():
         yield c, d
@@ -508,7 +520,7 @@ class H(BaseHTTPRequestHandler):
         db = conn()
         try:
             ck = SimpleCookie(self.headers.get('Cookie', '')); sid = ck['sid'].value if 'sid' in ck else ''
-            u = db.execute('''SELECT u.*,r.name rname,r.rank,r.perms FROM sessions s JOIN users u ON u.id=s.user_id JOIN roles r ON r.key=u.role
+            u = db.execute('''SELECT u.*,r.name rname,r.color rcolor,r.rank,r.perms,(SELECT COUNT(*) FROM posts x WHERE x.user_id=u.id) msgs FROM sessions s JOIN users u ON u.id=s.user_id JOIN roles r ON r.key=u.role
               WHERE s.token=? AND u.banned=0''', (sid,)).fetchone()
             if u: db.execute('UPDATE users SET last_seen=? WHERE id=?', (int(time.time()), u['id'])); db.commit()
             code, body, hdrs = self.route(db, u, method, path, qs, form, sid)
@@ -561,6 +573,18 @@ class H(BaseHTTPRequestHandler):
             tok = secrets.token_urlsafe(32)
             db.execute('INSERT INTO sessions VALUES(?,?,?)', (tok, uid, int(time.time()))); db.commit()
             return redir('/', [('Set-Cookie', f'sid={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000')])
+        if path == '/status' and method == 'POST':
+            if u: db.execute('UPDATE users SET status=? WHERE id=?', (form.get('status', '').strip()[:100], u['id'])); db.commit()
+            return redir(urlparse(self.headers.get('Referer', '')).path or '/')
+        if path == '/settings/password':
+            if not u: return redir('/login')
+            if method == 'GET': return page('Password and security', pw_page())
+            if throttle(('pw', u['id']), 10, 600): return page('Password and security', pw_page('Too many attempts. Wait a few minutes.'))
+            if not secrets.compare_digest(u['pw'], hash_pw(form.get('old', ''), u['salt'])): return page('Password and security', pw_page('Your current password is wrong.'))
+            if len(form.get('new', '')) < 8 or form['new'] != form.get('new2'): return page('Password and security', pw_page('The new password must be at least 8 characters and match both times.'))
+            salt = secrets.token_hex(16); db.execute('UPDATE users SET pw=?,salt=? WHERE id=?', (hash_pw(form['new'], salt), salt, u['id']))
+            db.execute('DELETE FROM sessions WHERE user_id=? AND token!=?', (u['id'], sid)); db.commit()
+            return page('Password and security', pw_page('Password changed.', True))
         if path == '/admin/roles' or path.startswith('/admin/roles/'):
             if not can(u, 'manage_roles'): return (403, layout(u, 'Forbidden', '<h1>403</h1><p>You do not have permission.</p>'), ())
             key = path[13:] if path != '/admin/roles' else None
